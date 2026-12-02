@@ -5,6 +5,7 @@ Fast, hardware-isolated Linux VMs from the command line.
 ```sh
 fvm run ubuntu                      # a shell in a fresh VM, gone when you exit
 fvm run alpine -- uname -a          # one command, then the VM is removed
+fvm run kalilinux/kali-rolling      # any OCI image boots as a VM (pulled on demand)
 echo hi | fvm run alpine -- tr a-z A-Z
 fvm run --net none ubuntu -- ./suspicious   # no network device at all
 fvm run -p 8080:80 --capture out.pcap ubuntu # publish a port, record traffic
@@ -57,6 +58,7 @@ See [docs/plan.md](docs/plan.md) for the full plan (Turkish) and
 | `fvm-driver-chv` | Cloud Hypervisor driver. |
 | `fvm-net` | Guest networking: one rootless passt process per VM. |
 | `fvm-daemon` | Owns VMs: lifecycle, state, cleanup (`fvm daemon run`). |
+| `fvm-image` | Image store: pull OCI images, flatten layers, build disks. |
 | `fvm-term` | Raw mode, terminal size, resize events. |
 | `fvm-agent` | Guest init and agent. |
 | `fvm-cli` | The `fvm` binary. |
