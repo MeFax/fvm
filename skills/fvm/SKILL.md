@@ -17,6 +17,8 @@ or system-changing commands on the host.
 - Exit codes: the guest command's own code; `127` command not found;
   `126` not executable; `125` fvm itself failed (read stderr).
 - Never prompt for input: fvm does not ask questions without a terminal.
+- Commands run as root; add `-u NAME` (or `-u UID:GID`) to `run`, `exec`
+  or `shell` to run as an account that exists in the VM.
 
 ## One-shot: run and discard
 
