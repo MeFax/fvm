@@ -253,10 +253,9 @@ pub(crate) enum DaemonCommand {
 /// `--net` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum NetArg {
-    /// Internet access; services on this machine's loopback stay hidden.
-    /// LAN addresses are not filtered yet.
+    /// Internet only; this machine and its LAN are refused.
     Nat,
-    /// Internet access, and 10.0.2.2 reaches services on this machine.
+    /// Unfiltered, and 10.0.2.2 reaches services on this machine.
     Open,
     /// No network interface at all.
     None,

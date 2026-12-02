@@ -8,16 +8,18 @@
 
 #![cfg(unix)]
 
+mod egress;
+
 use std::ffi::OsString;
 use std::fs::File;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use fvm_core::network::{GuestAddressing, NetworkAttachment, NetworkMode, PortForward, Protocol};
 use thiserror::Error;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::time::{Instant, sleep};
 
 /// File names inside the VM's state directory.
@@ -67,6 +69,10 @@ pub enum NetworkError {
         /// Tail of passt's log.
         log: String,
     },
+    /// The filter that keeps `nat` guests off internal networks could not
+    /// be set up.
+    #[error("cannot filter the guest's traffic")]
+    Egress(#[source] std::io::Error),
     /// Any other I/O failure.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -106,19 +112,47 @@ impl Passt {
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::from(File::create(&log_path)?))
-            .kill_on_drop(true);
+            .stderr(Stdio::from(File::create(&log_path)?));
         die_with_parent(&mut command);
+        // In `nat`, passt runs under the egress filter from its first
+        // instruction on.
+        let filter = match spec.mode {
+            NetworkMode::Nat => {
+                let filter = egress::Filter::new().map_err(NetworkError::Egress)?;
+                filter.attach(&mut command);
+                Some(filter)
+            }
+            NetworkMode::Open | NetworkMode::None => None,
+        };
+        let mut command = tokio::process::Command::from(command);
+        command.kill_on_drop(true);
         let mut child = command.spawn().map_err(|source| NetworkError::Spawn {
             program: self.binary.clone(),
             source,
         })?;
+        let egress = match filter {
+            Some(filter) => {
+                let name = spec
+                    .state_dir
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let policy = egress::EgressPolicy::for_host();
+                Some(
+                    filter
+                        .supervise(policy, &name)
+                        .map_err(NetworkError::Egress)?,
+                )
+            }
+            None => None,
+        };
 
         let deadline = Instant::now() + STARTUP_TIMEOUT;
         loop {
             if is_socket(&socket).await {
                 return Ok(PasstNetwork {
                     _child: child,
+                    _egress: egress,
                     attachment: NetworkAttachment::VhostUser { socket },
                 });
             }
@@ -137,10 +171,18 @@ impl Passt {
     }
 }
 
+/// Checks that this host can run the filter that keeps `nat` guests off
+/// internal networks, by starting `true` under it.
+pub fn probe_egress_filter() -> std::io::Result<()> {
+    egress::probe()
+}
+
 /// A running passt instance. Dropping it stops passt.
 #[derive(Debug)]
 pub struct PasstNetwork {
     _child: Child,
+    /// Answers passt's filtered calls in `nat`; ends when passt does.
+    _egress: Option<egress::Supervisor>,
     attachment: NetworkAttachment,
 }
 
@@ -198,6 +240,7 @@ fn arguments(spec: &NetworkSpec, socket: &Path) -> Result<Vec<OsString>, Network
 /// in the Cloud Hypervisor driver for the thread caveat.
 #[cfg(target_os = "linux")]
 fn die_with_parent(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
     // SAFETY: prctl(2) is async-signal-safe and touches no memory.
     unsafe {
         command.pre_exec(|| {

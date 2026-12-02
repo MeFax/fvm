@@ -18,12 +18,13 @@ use crate::cmdline::{InvalidParam, KernelCmdline, key};
 pub enum NetworkMode {
     /// No network device at all.
     None,
-    /// Internet access; services listening on the host's loopback stay out
-    /// of reach.
+    /// Internet access only: the host, its LAN and other internal
+    /// addresses (private, loopback, link-local, CGNAT) are refused, except
+    /// the host's DNS resolvers on port 53.
     #[default]
     Nat,
-    /// Like `Nat`, and the gateway address also reaches services on the
-    /// host's loopback.
+    /// Unfiltered: the guest reaches whatever the host can, and the gateway
+    /// address leads to services on the host's loopback.
     Open,
 }
 
