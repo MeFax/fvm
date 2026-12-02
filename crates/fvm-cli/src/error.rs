@@ -72,6 +72,9 @@ pub(crate) enum CliError {
     Image(#[from] fvm_image::ImageError),
 
     #[error(transparent)]
+    Asset(#[from] fvm_assets::AssetError),
+
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
 
     #[error(transparent)]

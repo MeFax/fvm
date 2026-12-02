@@ -24,7 +24,12 @@ struct StatusView {
 pub(crate) async fn daemon(command: DaemonCommand, json: bool) -> Result<ExitCode, CliError> {
     let paths = Paths::discover()?;
     match command {
-        DaemonCommand::Run => fvm_daemon::run(paths).await?,
+        DaemonCommand::Run => {
+            if crate::embedded::install_initramfs(&paths)? {
+                tracing::info!("installed the embedded agent initramfs");
+            }
+            fvm_daemon::run(paths).await?;
+        }
         DaemonCommand::Start => {
             client::daemon(&paths).await?;
             if !json {

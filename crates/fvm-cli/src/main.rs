@@ -3,6 +3,7 @@
 mod cli;
 mod client;
 mod commands;
+mod embedded;
 mod error;
 mod output;
 mod session;

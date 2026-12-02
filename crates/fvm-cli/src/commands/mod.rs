@@ -6,6 +6,7 @@ mod diff;
 mod exec;
 mod images;
 mod run;
+mod setup;
 mod vm;
 
 use std::process::ExitCode;
@@ -34,6 +35,8 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Images => images::list(json),
         Command::Pull(args) => images::pull(args, json).await,
         Command::Rmi(args) => images::remove(args, json),
+        Command::Setup => setup::setup(json).await,
+        Command::Doctor => setup::doctor(json).await,
         Command::Daemon(command) => daemon::daemon(command, json).await,
         Command::Version => version(json),
     }

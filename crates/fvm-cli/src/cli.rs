@@ -57,6 +57,10 @@ pub(crate) enum Command {
     Pull(ImageArg),
     /// Remove local images.
     Rmi(ImagesArgs),
+    /// Download the VMM and kernel, install the agent, then run `doctor`.
+    Setup,
+    /// Check that this host can run VMs, and say how to fix what is missing.
+    Doctor,
     /// Manage the background daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
