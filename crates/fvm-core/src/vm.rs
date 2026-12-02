@@ -37,6 +37,27 @@ impl fmt::Display for VmId {
     }
 }
 
+/// A string that is not a VM id.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("invalid VM id `{0}`: expected {ID_LEN} lowercase hex characters")]
+pub struct InvalidId(String);
+
+impl FromStr for VmId {
+    type Err = InvalidId;
+
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
+        let valid = id.len() == ID_LEN
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if valid {
+            Ok(Self(id.to_owned()))
+        } else {
+            Err(InvalidId(id.to_owned()))
+        }
+    }
+}
+
 /// A name that is not a valid VM name.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error(

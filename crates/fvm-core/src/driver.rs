@@ -36,9 +36,12 @@ pub struct LaunchSpec {
     pub disks: Vec<Disk>,
     /// Network device; `None` means the guest has no network interface.
     pub network: Option<NetworkAttachment>,
-    /// Private directory for sockets and logs. The driver creates it; the
-    /// caller removes it once the machine is gone.
+    /// Private directory for sockets. The driver creates it; the caller
+    /// removes it once the machine is gone.
     pub state_dir: PathBuf,
+    /// Directory for the console and hypervisor logs, which outlive the
+    /// machine. The driver creates it.
+    pub log_dir: PathBuf,
 }
 
 /// A disk image attached to the VM.

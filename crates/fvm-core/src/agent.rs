@@ -17,4 +17,6 @@ pub mod capability {
     pub const EXEC_SIGNAL: &str = "exec.signal";
     /// The root file system is an overlay whose upper layer can be diffed.
     pub const ROOT_OVERLAY: &str = "root.overlay";
+    /// `CopyIn` and `CopyOut` are available.
+    pub const FILES_COPY: &str = "files.copy";
 }

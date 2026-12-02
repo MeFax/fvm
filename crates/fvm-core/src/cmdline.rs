@@ -19,6 +19,8 @@ pub mod key {
     pub const ROOT_FS: &str = "rootfs";
     /// Hostname of the guest.
     pub const HOSTNAME: &str = "hostname";
+    /// Block device (ext4) holding the writable layer, e.g. `/dev/vdb`.
+    pub const RW: &str = "rw";
     /// IPv4 address and prefix of the guest's network interface, e.g. `10.0.2.15/24`.
     pub const IP: &str = "ip";
     /// IPv4 default gateway.

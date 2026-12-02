@@ -82,9 +82,39 @@ impl Paths {
         self.images().join(format!("{image}.ext4"))
     }
 
-    /// Private runtime directory of a VM: sockets, console log.
+    /// Private runtime directory of a VM: sockets. Gone when the VM stops.
     pub fn vm_runtime_dir(&self, id: &VmId) -> PathBuf {
         self.run.join("vms").join(id.as_str())
+    }
+
+    /// Persistent directory of a VM: its record, logs and writable disk.
+    pub fn vm_data_dir(&self, id: &VmId) -> PathBuf {
+        self.vms_dir().join(id.as_str())
+    }
+
+    /// Directory holding every VM's persistent directory.
+    pub fn vms_dir(&self) -> PathBuf {
+        self.data.join("vms")
+    }
+
+    /// Unix socket of the daemon.
+    pub fn daemon_socket(&self) -> PathBuf {
+        self.run.join(format!("{}.sock", crate::brand::DAEMON_NAME))
+    }
+
+    /// Lock file that keeps a second daemon from starting.
+    pub fn daemon_lock(&self) -> PathBuf {
+        self.run.join(format!("{}.lock", crate::brand::DAEMON_NAME))
+    }
+
+    /// Log file of a daemon started in the background.
+    pub fn daemon_log(&self) -> PathBuf {
+        self.data.join(format!("{}.log", crate::brand::DAEMON_NAME))
+    }
+
+    /// The runtime directory (sockets, locks).
+    pub fn run_dir(&self) -> &Path {
+        &self.run
     }
 }
 
