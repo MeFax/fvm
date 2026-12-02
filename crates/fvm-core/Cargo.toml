@@ -1,0 +1,17 @@
+[package]
+name = "fvm-core"
+description = "Domain types, names and ports shared by every fvm component"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+directories.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+//! Parts of the host-agent contract that live outside the protobuf schema.
+
+/// Agent protocol version.
+///
+/// Bump it whenever the meaning of an existing message or field changes.
+/// Additive changes (new optional fields, new RPCs) do not need a bump.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// vsock port the agent listens on inside the guest.
+pub const VSOCK_PORT: u32 = 1024;
+
+/// Feature names the agent reports in `HelloResponse.capabilities`.
+pub mod capability {
+    /// `Exec` can allocate a pseudo-terminal.
+    pub const EXEC_TTY: &str = "exec.tty";
+    /// `Exec` accepts signals for the running process.
+    pub const EXEC_SIGNAL: &str = "exec.signal";
+    /// The root file system is an overlay whose upper layer can be diffed.
+    pub const ROOT_OVERLAY: &str = "root.overlay";
+}
