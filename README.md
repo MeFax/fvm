@@ -8,6 +8,15 @@ fvm run alpine -- uname -a          # one command, then the VM is removed
 echo hi | fvm run alpine -- tr a-z A-Z
 fvm run --net none ubuntu -- ./suspicious   # no network device at all
 fvm run -p 8080:80 --capture out.pcap ubuntu # publish a port, record traffic
+
+fvm run -d --name lab debian                 # a persistent VM, like a VDS
+fvm shell lab                                # log in
+fvm exec lab -- apt-get install -y nmap      # run one command
+fvm cp ./sample lab:/root                    # copy in (and `lab:/path .` out)
+fvm diff lab                                 # what changed vs. the image
+fvm stop lab && fvm start lab                # changes survive restarts
+fvm ls --json                                # every command speaks JSON
+fvm rm -f lab
 ```
 
 fvm boots a real virtual machine (KVM on Linux, Hyper-V on Windows later) for
@@ -15,7 +24,7 @@ every run, so untrusted programs, pentest tools and experiments never touch the
 host kernel. A full `fvm run alpine -- true` cycle (boot, run, power off, clean
 up) takes about 135 ms.
 
-> Status: phase 0 (validation). Linux hosts only. Not ready for use.
+> Status: early development. Linux hosts only.
 
 ## How it works
 
@@ -47,6 +56,7 @@ See [docs/plan.md](docs/plan.md) for the full plan (Turkish) and
 | `fvm-transport` | Agent channel: hybrid vsock (host), vsock listener (guest). |
 | `fvm-driver-chv` | Cloud Hypervisor driver. |
 | `fvm-net` | Guest networking: one rootless passt process per VM. |
+| `fvm-daemon` | Owns VMs: lifecycle, state, cleanup (`fvm daemon run`). |
 | `fvm-term` | Raw mode, terminal size, resize events. |
 | `fvm-agent` | Guest init and agent. |
 | `fvm-cli` | The `fvm` binary. |
