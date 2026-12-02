@@ -54,7 +54,7 @@ pub(crate) async fn pull(
     name: &str,
     progress: &(dyn Fn(PullEvent) + Send + Sync),
 ) -> Result<ImageInfo, ImageError> {
-    let reference: Reference = name
+    let reference: Reference = crate::library::expand(name)
         .parse()
         .map_err(|_| ImageError::InvalidReference(name.to_owned()))?;
     let client = Client::new(ClientConfig {

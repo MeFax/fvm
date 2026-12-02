@@ -56,9 +56,9 @@ pub(crate) enum Command {
     Logs(VmArg),
     /// Show everything fvm knows about a VM, as JSON.
     Inspect(VmArg),
-    /// List local images.
-    Images,
-    /// Pull an image from a registry: `alpine`, `debian:13`,
+    /// List local images; with --library, the distributions fvm offers.
+    Images(ImagesListArgs),
+    /// Pull an image from a registry: `alpine`, `debian:13`, `kali`,
     /// `kalilinux/kali-rolling`, `ghcr.io/owner/image:tag`.
     Pull(ImageArg),
     /// Remove local images.
@@ -212,6 +212,14 @@ pub(crate) struct LsArgs {
 pub(crate) struct ImageArg {
     /// Image reference.
     pub(crate) image: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ImagesListArgs {
+    /// Show fvm's image library instead: the distributions fvm is tested
+    /// with, their short names, and which are already pulled.
+    #[arg(long)]
+    pub(crate) library: bool,
 }
 
 #[derive(Debug, Args)]

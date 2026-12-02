@@ -16,6 +16,7 @@
 
 pub mod ext4;
 pub mod flatten;
+pub mod library;
 mod pull;
 mod store;
 

@@ -61,9 +61,11 @@ impl ImageStore {
     }
 
     /// The full reference for a name, e.g. `alpine` →
-    /// `docker.io/library/alpine:latest`.
+    /// `docker.io/library/alpine:latest`, `kali` →
+    /// `docker.io/kalilinux/kali-rolling:latest`.
     pub fn normalize(name: &str) -> Option<String> {
-        name.parse::<Reference>()
+        crate::library::expand(name)
+            .parse::<Reference>()
             .ok()
             .map(|reference| reference.whole())
     }

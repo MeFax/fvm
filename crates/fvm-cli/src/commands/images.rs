@@ -4,10 +4,11 @@ use std::process::ExitCode;
 
 use fvm_core::paths::Paths;
 use fvm_core::resources::ByteSize;
+use fvm_image::library::LIBRARY;
 use fvm_image::{ImageInfo, ImageStore, PullEvent};
 use serde::Serialize;
 
-use crate::cli::{ImageArg, ImagesArgs};
+use crate::cli::{ImageArg, ImagesArgs, ImagesListArgs};
 use crate::error::CliError;
 use crate::output;
 
@@ -30,7 +31,10 @@ impl From<&ImageInfo> for ImageView {
     }
 }
 
-pub(crate) fn list(json: bool) -> Result<ExitCode, CliError> {
+pub(crate) fn list(args: &ImagesListArgs, json: bool) -> Result<ExitCode, CliError> {
+    if args.library {
+        return library(json);
+    }
     let images = store()?.list();
     if json {
         let views: Vec<ImageView> = images.iter().map(ImageView::from).collect();
@@ -55,6 +59,45 @@ pub(crate) fn list(json: bool) -> Result<ExitCode, CliError> {
         })
         .collect();
     output::table(&["NAME", "SIZE", "DIGEST"], &rows);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Serialize)]
+struct LibraryView {
+    name: &'static str,
+    reference: &'static str,
+    about: &'static str,
+    pulled: bool,
+}
+
+/// The distributions fvm offers, and which are already here.
+fn library(json: bool) -> Result<ExitCode, CliError> {
+    let store = store()?;
+    let views: Vec<LibraryView> = LIBRARY
+        .iter()
+        .map(|image| LibraryView {
+            name: image.name,
+            reference: image.reference,
+            about: image.about,
+            pulled: store.resolve(image.name).is_some(),
+        })
+        .collect();
+    if json {
+        output::json(&views)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let rows: Vec<Vec<String>> = views
+        .iter()
+        .map(|view| {
+            let pulled = if view.pulled { "yes" } else { "" };
+            vec![
+                view.name.to_owned(),
+                pulled.to_owned(),
+                view.about.to_owned(),
+            ]
+        })
+        .collect();
+    output::table(&["NAME", "PULLED", "ABOUT"], &rows);
     Ok(ExitCode::SUCCESS)
 }
 

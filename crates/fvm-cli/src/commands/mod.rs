@@ -32,7 +32,7 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Diff(args) => diff::diff(args, json).await,
         Command::Logs(args) => vm::logs(args).await,
         Command::Inspect(args) => vm::inspect(args).await,
-        Command::Images => images::list(json),
+        Command::Images(args) => images::list(&args, json),
         Command::Pull(args) => images::pull(args, json).await,
         Command::Rmi(args) => images::remove(args, json),
         Command::Setup => setup::setup(json).await,
