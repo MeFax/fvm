@@ -1,0 +1,18 @@
+[package]
+name = "fvm-term"
+description = "Host terminal handling for fvm: raw mode, size and resize events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+crossterm.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+tokio = { workspace = true, features = ["signal"] }
+
+[lints]
+workspace = true
