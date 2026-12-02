@@ -40,6 +40,7 @@ pub(crate) struct BootEnv {
     passt: Option<fvm_net::Passt>,
     kernel: PathBuf,
     initramfs: PathBuf,
+    images: fvm_image::ImageStore,
 }
 
 impl BootEnv {
@@ -65,12 +66,20 @@ impl BootEnv {
             passt: fvm_net::Passt::locate(&assets),
             kernel,
             initramfs,
+            images: fvm_image::ImageStore::new(paths),
         })
     }
 
     #[cfg(not(target_os = "linux"))]
     pub(crate) fn discover(_paths: &Paths) -> Result<Self, DaemonError> {
         Err(DaemonError::Unsupported("running VMs"))
+    }
+}
+
+impl BootEnv {
+    /// The disk of a local image.
+    pub(crate) fn resolve_image(&self, name: &str) -> Option<PathBuf> {
+        self.images.resolve(name)
     }
 }
 
@@ -94,10 +103,9 @@ pub(crate) async fn boot(
         .id
         .parse()
         .map_err(|err: fvm_core::vm::InvalidId| DaemonError::InvalidSpec(err.to_string()))?;
-    let image = paths.image_disk(&record.spec.image);
-    if !image.is_file() {
-        return Err(DaemonError::UnknownImage(record.spec.image.clone()));
-    }
+    let image = env
+        .resolve_image(&record.spec.image)
+        .ok_or_else(|| DaemonError::UnknownImage(record.spec.image.clone()))?;
     let data_dir = paths.vm_data_dir(&id);
     let runtime_dir = paths.vm_runtime_dir(&id);
     let rw_disk = data_dir.join(RW_DISK);
@@ -280,44 +288,11 @@ fn tail(logs: &[Option<PathBuf>; 2]) -> String {
         .join("\n")
 }
 
-/// Finds a system tool on `PATH` or in the sbin directories, which are not
-/// always on an unprivileged user's `PATH`.
-fn find_tool(name: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .chain(["/usr/sbin", "/sbin"].map(PathBuf::from))
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| PathBuf::from(name))
-}
-
 /// Creates a sparse ext4 disk for a VM's writable layer.
 pub(crate) async fn create_rw_disk(path: &Path, bytes: u64) -> Result<(), DaemonError> {
-    let file = tokio::fs::File::create(path).await?;
-    file.set_len(bytes).await?;
-    drop(file);
-    let output = tokio::process::Command::new(find_tool("mkfs.ext4"))
-        .args([
-            "-q",
-            "-F",
-            "-L",
-            "fvm-rw",
-            "-E",
-            "lazy_itable_init=1,lazy_journal_init=1",
-        ])
-        .arg(path)
-        .output()
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || fvm_image::ext4::blank(&path, bytes))
         .await
-        .map_err(|err| {
-            DaemonError::Missing(format!("cannot run mkfs.ext4 (install e2fsprogs): {err}"))
-        })?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let _ = tokio::fs::remove_file(path).await;
-        Err(DaemonError::Boot(format!(
-            "mkfs.ext4 failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )))
-    }
+        .map_err(|err| DaemonError::Boot(err.to_string()))?
+        .map_err(|err| DaemonError::Missing(format!("cannot create the VM disk: {err}")))
 }

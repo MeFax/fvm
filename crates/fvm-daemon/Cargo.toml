@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 fvm-core.workspace = true
+fvm-image.workspace = true
 fvm-proto.workspace = true
 fvm-transport.workspace = true
 futures.workspace = true

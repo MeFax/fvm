@@ -107,7 +107,7 @@ impl Manager {
             spec.name.parse::<VmName>()?
         };
         let spec = Spec::from_api(spec)?;
-        if !self.paths.image_disk(&spec.image).is_file() {
+        if self.env.resolve_image(&spec.image).is_none() {
             return Err(DaemonError::UnknownImage(spec.image));
         }
         // Reserve the name before the slow part, so two creates cannot race.
