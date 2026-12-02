@@ -47,6 +47,8 @@ pub fn free_bytes(path: &std::path::Path) -> io::Result<u64> {
 /// The path an open file really has, after junctions and symbolic links,
 /// as `C:\dir\file` (local volumes only).
 pub fn final_path(file: &std::fs::File) -> io::Result<String> {
+    /// The prefix of the verbatim paths `GetFinalPathNameByHandleW` returns.
+    const VERBATIM: &str = "\\\\?\\";
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW,
@@ -70,7 +72,7 @@ pub fn final_path(file: &std::fs::File) -> io::Result<String> {
             continue;
         }
         let path = String::from_utf16_lossy(&buffer[..len]);
-        return match path.strip_prefix(r"\?\") {
+        return match path.strip_prefix(VERBATIM) {
             Some(local) if !local.starts_with("UNC\\") => Ok(local.to_owned()),
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
