@@ -1,6 +1,7 @@
 [toolchain]
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]
-# The guest agent is a static musl binary.
-targets = ["x86_64-unknown-linux-musl"]
+# The guest agent is a static musl binary; the Windows target only
+# type-checks the HCS driver.
+targets = ["x86_64-unknown-linux-musl", "x86_64-pc-windows-gnu"]
 profile = "minimal"
