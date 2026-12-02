@@ -55,21 +55,23 @@ impl Driver for CloudHypervisor {
 
     async fn launch(&self, spec: LaunchSpec) -> Result<Box<dyn Machine>, DriverError> {
         tokio::fs::create_dir_all(&spec.state_dir).await?;
-        let vmm_log = File::create(spec.state_dir.join(file::VMM_LOG))?;
+        tokio::fs::create_dir_all(&spec.log_dir).await?;
+        let vmm_log = File::create(spec.log_dir.join(file::VMM_LOG))?;
         let args = arguments(&spec)?;
         tracing::debug!(binary = %self.binary.display(), ?args, "starting cloud-hypervisor");
 
-        let child = Command::new(&self.binary)
+        let mut command = Command::new(&self.binary);
+        command
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(vmm_log))
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|source| DriverError::Spawn {
-                program: self.binary.clone(),
-                source,
-            })?;
+            .kill_on_drop(true);
+        die_with_parent(&mut command);
+        let child = command.spawn().map_err(|source| DriverError::Spawn {
+            program: self.binary.clone(),
+            source,
+        })?;
 
         Ok(Box::new(ChvMachine {
             child,
@@ -77,11 +79,34 @@ impl Driver for CloudHypervisor {
                 socket: spec.state_dir.join(file::VSOCK_SOCKET),
                 port: VSOCK_PORT,
             },
-            console_log: spec.state_dir.join(file::CONSOLE_LOG),
-            vmm_log: spec.state_dir.join(file::VMM_LOG),
+            console_log: spec.log_dir.join(file::CONSOLE_LOG),
+            vmm_log: spec.log_dir.join(file::VMM_LOG),
         }))
     }
 }
+
+/// Makes the VMM die with the process that started it, so a crashed fvm
+/// never leaves an unmanaged VM behind.
+///
+/// The kernel tracks the parent *thread*; callers must spawn from a
+/// long-lived thread (an async worker), not from a blocking-pool thread that
+/// may exit while the VM runs.
+#[cfg(target_os = "linux")]
+fn die_with_parent(command: &mut Command) {
+    // SAFETY: prctl(2) is async-signal-safe and touches no memory.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn die_with_parent(_command: &mut Command) {}
 
 /// Builds the `cloud-hypervisor` command line for a spec.
 fn arguments(spec: &LaunchSpec) -> Result<Vec<OsString>, DriverError> {
@@ -157,7 +182,10 @@ fn arguments(spec: &LaunchSpec) -> Result<Vec<OsString>, DriverError> {
     vsock.push(key_path("socket", &state(file::VSOCK_SOCKET)));
     push("--vsock", vsock);
     push("--rng", "src=/dev/urandom".into());
-    push("--serial", key_path("file", &state(file::CONSOLE_LOG)));
+    push(
+        "--serial",
+        key_path("file", &spec.log_dir.join(file::CONSOLE_LOG)),
+    );
     push("--console", "off".into());
     Ok(args)
 }
@@ -230,6 +258,7 @@ mod tests {
             }],
             network: None,
             state_dir: "/run/vm".into(),
+            log_dir: "/data/vm".into(),
         }
     }
 
