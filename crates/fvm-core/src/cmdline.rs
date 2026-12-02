@@ -19,6 +19,12 @@ pub mod key {
     pub const ROOT_FS: &str = "rootfs";
     /// Hostname of the guest.
     pub const HOSTNAME: &str = "hostname";
+    /// IPv4 address and prefix of the guest's network interface, e.g. `10.0.2.15/24`.
+    pub const IP: &str = "ip";
+    /// IPv4 default gateway.
+    pub const GATEWAY: &str = "gateway";
+    /// IPv4 DNS server.
+    pub const DNS: &str = "dns";
 }
 
 /// A kernel command line under construction.
