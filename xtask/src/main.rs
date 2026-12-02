@@ -5,6 +5,7 @@
 
 mod assets;
 mod cpio;
+mod dist;
 mod image;
 mod initramfs;
 
@@ -33,6 +34,10 @@ enum Task {
     },
     /// Everything needed for `fvm run alpine`: deps, initramfs, alpine image.
     Setup,
+    /// Build the guest kernel from ../fvm-images and install it for development.
+    Kernel,
+    /// Build the release binary (static, agent embedded) into target/dist.
+    Dist,
 }
 
 fn main() -> Result<()> {
@@ -47,6 +52,8 @@ fn main() -> Result<()> {
             initramfs::build(&paths)?;
             image::build(&paths, image::Recipe::Alpine)
         }
+        Task::Kernel => dist::kernel(&paths),
+        Task::Dist => dist::dist(),
     }
 }
 

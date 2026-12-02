@@ -12,13 +12,11 @@ use anyhow::{Context, Result};
 use clap::ValueEnum;
 use fvm_core::paths::Paths;
 
-use crate::assets::{self, Pinned};
+use crate::assets;
 
-/// Alpine 3.24.4 minirootfs.
-const ALPINE: Pinned = Pinned {
-    url: "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.4-x86_64.tar.gz",
-    sha256: "cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012",
-};
+/// Alpine 3.24.4 minirootfs: URL and SHA-256.
+const ALPINE_URL: &str = "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.4-x86_64.tar.gz";
+const ALPINE_SHA256: &str = "cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012";
 
 /// Packages added to the Ubuntu image: an interactive terminal test bench
 /// plus basic analysis tools.
@@ -65,7 +63,7 @@ pub(crate) fn build(paths: &Paths, recipe: Recipe) -> Result<()> {
     let tarball = match recipe {
         Recipe::Alpine => {
             let tarball = work.join("rootfs.tar.gz");
-            assets::fetch(&ALPINE, &tarball, false)?;
+            assets::fetch_file(ALPINE_URL, ALPINE_SHA256, &tarball)?;
             tarball
         }
         Recipe::Ubuntu => {

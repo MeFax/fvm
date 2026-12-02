@@ -12,11 +12,9 @@ anyhow.workspace = true
 clap.workspace = true
 flate2.workspace = true
 fvm-core.workspace = true
-fvm-driver-chv.workspace = true
+fvm-assets.workspace = true
 fvm-image.workspace = true
-hex.workspace = true
-sha2.workspace = true
-ureq.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time"] }
 
 [lints]
 workspace = true
