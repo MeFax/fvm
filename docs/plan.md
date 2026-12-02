@@ -502,7 +502,7 @@ fvm/
 
 ### Faz 1: Linux MVP
 - [x] `run / shell / exec / cp / ls / stop / start / rm`, geçici ve kalıcı VM (ADR 0005)
-- [ ] Resmi imajlar (Ubuntu, Debian, Fedora, Arch, Alpine), OCI'dan çekme, imza doğrulama. Çekme bitti; Ubuntu 24.04/26.04, Debian 13, Fedora 45, Arch, Alpine ve Kali Docker Hub'dan açılıyor (ajan hazır 109-126 ms). İmza doğrulama ve kendi imaj kataloğumuz kaldı
+- [ ] Resmi imajlar (Ubuntu, Debian, Fedora, Arch, Alpine), OCI'dan çekme, imza doğrulama. Çekme bitti; Ubuntu 24.04/26.04, Debian 13, Fedora 45, Arch, Alpine ve Kali Docker Hub'dan açılıyor (ajan hazır 109-126 ms). Kütüphane: `fvm images --library`, kısa adlar `kali` ve `arch`. Kalan: imza doğrulama; Docker Hub resmi imajları cosign ile imzalı değil, bu yüzden önce güven kaynağı kararı gerekiyor (şimdilik katmanlar özetlerine göre doğrulanıyor)
 - [x] `nat`, `none`, `open` ağ, port yönlendirme, VM içinde VPN: tun ve WireGuard misafirde doğrulandı; `nat` LAN filtresi ADR 0008
 - [x] `fvm diff` (ucuz, odak özelliği)
 - [x] `fvmd`, `fvm setup`, `fvm doctor` (daemon ihtiyaç anında başlıyor; systemd kullanıcı birimi yok)
