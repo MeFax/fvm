@@ -14,6 +14,8 @@ const EXIT_FVM_FAILED: u8 = 125;
 const EXIT_CANNOT_EXECUTE: u8 = 126;
 /// The command does not exist in the VM.
 const EXIT_NOT_FOUND: u8 = 127;
+/// The command line itself is wrong; the same code clap uses.
+const EXIT_USAGE: u8 = 2;
 
 #[derive(Debug, Error, Diagnostic)]
 pub(crate) enum CliError {
@@ -60,6 +62,19 @@ pub(crate) enum CliError {
 
     #[error("the agent closed the session without reporting an exit status")]
     AgentHungUp,
+
+    #[error("unknown command `{0}`")]
+    #[diagnostic(help(
+        "see `fvm --help`; an external command `fvm {0}` needs a program named `fvm-{0}` on PATH"
+    ))]
+    UnknownCommand(String),
+
+    #[error("cannot run {}", program.display())]
+    Plugin {
+        program: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 
     #[error("invalid environment variable `{0}`")]
     #[diagnostic(help("use KEY=VALUE, or KEY to copy the variable from this shell"))]
@@ -111,6 +126,7 @@ impl CliError {
                 code: tonic::Code::PermissionDenied,
                 ..
             } => EXIT_CANNOT_EXECUTE,
+            Self::UnknownCommand(_) => EXIT_USAGE,
             _ => EXIT_FVM_FAILED,
         };
         ExitCode::from(code)

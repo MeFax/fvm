@@ -13,6 +13,9 @@ pub const DAEMON_NAME: &str = "fvmd";
 /// Guest agent binary name.
 pub const AGENT_NAME: &str = "fvm-agent";
 
+/// Prefix of external command programs: `fvm foo` runs `fvm-foo` from `PATH`.
+pub const PLUGIN_PREFIX: &str = "fvm-";
+
 /// Prefix of the environment variables fvm reads, e.g. `FVM_HOME`.
 pub const ENV_PREFIX: &str = "FVM";
 

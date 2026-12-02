@@ -39,6 +39,7 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Doctor => setup::doctor(json).await,
         Command::Daemon(command) => daemon::daemon(command, json).await,
         Command::Version => version(json),
+        Command::External(args) => crate::plugin::run(args, json, 0),
     }
 }
 

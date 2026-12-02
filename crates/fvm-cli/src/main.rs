@@ -6,6 +6,7 @@ mod commands;
 mod embedded;
 mod error;
 mod output;
+mod plugin;
 mod session;
 
 use std::process::ExitCode;
@@ -18,8 +19,15 @@ use crate::error::CliError;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // External commands replace this process before anything else starts.
+    let command = match cli.command {
+        Command::External(args) => {
+            return plugin::run(args, cli.json, cli.verbose).unwrap_or_else(report);
+        }
+        command => command,
+    };
     // The daemon logs its lifecycle by default; commands stay quiet.
-    let is_daemon = matches!(cli.command, Command::Daemon(DaemonCommand::Run));
+    let is_daemon = matches!(command, Command::Daemon(DaemonCommand::Run));
     init_tracing(cli.verbose, is_daemon);
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -29,7 +37,7 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(err) => return report(CliError::Runtime(err)),
     };
-    let result = runtime.block_on(commands::dispatch(cli.command, cli.json));
+    let result = runtime.block_on(commands::dispatch(command, cli.json));
     // A read on stdin may still be pending in a blocking thread; a normal
     // shutdown would wait for the user to press a key.
     runtime.shutdown_background();

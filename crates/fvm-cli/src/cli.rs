@@ -1,5 +1,6 @@
 //! Command line syntax.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
@@ -9,7 +10,12 @@ use fvm_core::vm::VmName;
 
 /// Fast, isolated Linux VMs.
 #[derive(Debug, Parser)]
-#[command(name = fvm_core::brand::NAME, version, propagate_version = true)]
+#[command(
+    name = fvm_core::brand::NAME,
+    version,
+    propagate_version = true,
+    after_help = "Any program named fvm-NAME on PATH runs as `fvm NAME`."
+)]
 pub(crate) struct Cli {
     /// More log output; repeat for more detail. `FVM_LOG` overrides it.
     #[arg(short, long, action = ArgAction::Count, global = true)]
@@ -66,6 +72,9 @@ pub(crate) enum Command {
     Daemon(DaemonCommand),
     /// Show version information.
     Version,
+    /// An external command: `fvm NAME ARGS...` runs `fvm-NAME ARGS...`.
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 #[derive(Debug, Args)]
