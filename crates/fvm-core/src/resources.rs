@@ -42,6 +42,26 @@ impl ByteSize {
     pub const fn mib(self) -> u64 {
         self.0 / MIB
     }
+
+    /// An approximate, human-friendly form such as `47.1M`. `Display` is
+    /// exact (it round-trips through parsing); this is for reading.
+    pub fn human(self) -> String {
+        #[allow(clippy::cast_precision_loss)]
+        let bytes = self.0 as f64;
+        for (unit, size) in [("T", TIB), ("G", GIB), ("M", MIB), ("K", KIB)] {
+            #[allow(clippy::cast_precision_loss)]
+            let size = size as f64;
+            if bytes >= size {
+                let value = bytes / size;
+                return if value >= 100.0 {
+                    format!("{value:.0}{unit}")
+                } else {
+                    format!("{value:.1}{unit}")
+                };
+            }
+        }
+        format!("{}B", self.0)
+    }
 }
 
 impl FromStr for ByteSize {
@@ -118,6 +138,13 @@ mod tests {
         for input in ["", "G", "-1G", "0", "12X", "1..2G"] {
             assert!(input.parse::<ByteSize>().is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn human_form_is_short() {
+        assert_eq!(ByteSize::from_bytes(49_409_288).human(), "47.1M");
+        assert_eq!(ByteSize::from_bytes(230 * GIB).human(), "230G");
+        assert_eq!(ByteSize::from_bytes(512).human(), "512B");
     }
 
     #[test]
