@@ -1,0 +1,114 @@
+//! The gRPC face of the manager.
+
+use std::sync::Arc;
+
+use fvm_proto::daemon::v1::daemon_server::Daemon;
+use fvm_proto::daemon::v1::{
+    CreateVmRequest, HelloRequest, HelloResponse, HoldEvent, ListVmsRequest, ListVmsResponse,
+    RemoveVmRequest, RemoveVmResponse, ShutdownRequest, ShutdownResponse, StopVmRequest, Vm, VmRef,
+};
+use tokio::sync::{mpsc, watch};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::{Request, Response, Status};
+
+use crate::API_VERSION;
+use crate::manager::Manager;
+
+#[derive(Debug)]
+pub(crate) struct DaemonService {
+    pub(crate) manager: Arc<Manager>,
+    pub(crate) build: String,
+    /// Flips to `true` when the daemon should stop.
+    pub(crate) shutdown: watch::Sender<bool>,
+}
+
+#[tonic::async_trait]
+impl Daemon for DaemonService {
+    async fn hello(
+        &self,
+        _request: Request<HelloRequest>,
+    ) -> Result<Response<HelloResponse>, Status> {
+        Ok(Response::new(HelloResponse {
+            api_version: API_VERSION,
+            daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+            pid: std::process::id(),
+            build: self.build.clone(),
+            running_vms: u32::try_from(self.manager.running_count().await).unwrap_or(u32::MAX),
+        }))
+    }
+
+    async fn create_vm(&self, request: Request<CreateVmRequest>) -> Result<Response<Vm>, Status> {
+        let spec = request
+            .into_inner()
+            .spec
+            .ok_or_else(|| Status::invalid_argument("a spec is required"))?;
+        Ok(Response::new(self.manager.create(spec).await?))
+    }
+
+    async fn start_vm(&self, request: Request<VmRef>) -> Result<Response<Vm>, Status> {
+        Ok(Response::new(
+            self.manager.start(&request.into_inner().vm).await?,
+        ))
+    }
+
+    async fn stop_vm(&self, request: Request<StopVmRequest>) -> Result<Response<Vm>, Status> {
+        let request = request.into_inner();
+        Ok(Response::new(
+            self.manager.stop(&request.vm, request.force).await?,
+        ))
+    }
+
+    async fn remove_vm(
+        &self,
+        request: Request<RemoveVmRequest>,
+    ) -> Result<Response<RemoveVmResponse>, Status> {
+        let request = request.into_inner();
+        self.manager.remove(&request.vm, request.force).await?;
+        Ok(Response::new(RemoveVmResponse {}))
+    }
+
+    async fn get_vm(&self, request: Request<VmRef>) -> Result<Response<Vm>, Status> {
+        Ok(Response::new(
+            self.manager.get(&request.into_inner().vm).await?,
+        ))
+    }
+
+    async fn list_vms(
+        &self,
+        request: Request<ListVmsRequest>,
+    ) -> Result<Response<ListVmsResponse>, Status> {
+        let vms = self.manager.list(&request.into_inner().labels).await;
+        Ok(Response::new(ListVmsResponse { vms }))
+    }
+
+    type HoldStream = ReceiverStream<Result<HoldEvent, Status>>;
+
+    async fn hold(&self, request: Request<VmRef>) -> Result<Response<Self::HoldStream>, Status> {
+        let vm = self.manager.get(&request.into_inner().vm).await?;
+        let id = vm.id.clone();
+        let (tx, rx) = mpsc::channel(1);
+        let _ = tx.send(Ok(HoldEvent { vm: Some(vm) })).await;
+        let manager = Arc::clone(&self.manager);
+        let mut shutdown = self.shutdown.subscribe();
+        tokio::spawn(async move {
+            let holder_left = tokio::select! {
+                () = tx.closed() => true,
+                // On daemon shutdown the stream ends; VMs are stopped there.
+                () = crate::wait_until_true(&mut shutdown) => false,
+            };
+            if holder_left {
+                manager.release(&id).await;
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    async fn shutdown(
+        &self,
+        _request: Request<ShutdownRequest>,
+    ) -> Result<Response<ShutdownResponse>, Status> {
+        tracing::info!("shutdown requested over the API");
+        let _ = self.shutdown.send(true);
+        Ok(Response::new(ShutdownResponse {}))
+    }
+}
