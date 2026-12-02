@@ -30,6 +30,8 @@ mod file {
 const HOST_ADDRESS: &str = "10.0.2.254";
 /// Largest frame the 16-bit length can describe.
 const MAX_FRAME: usize = u16::MAX as usize;
+/// How long gvproxy may take to start.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the agent may take to accept the frame connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Keep Windows from showing a console window for gvproxy.
@@ -102,6 +104,9 @@ impl GvProxy {
             let _ = child.kill();
             return Err(NetworkError::Io(io::Error::other("gvproxy has no pipes")));
         };
+        // gvproxy binds the published ports first; a port in use ends it
+        // here, which is better reported now than after the VM booted.
+        wait_until_ready(&mut child, &log).await?;
         let gateway = spec.addressing.gateway;
         Ok(GvProxyNetwork {
             child,
@@ -109,6 +114,31 @@ impl GvProxy {
             filter: FrameFilter::new(spec.mode, gateway, EgressPolicy::for_host()),
             log,
         })
+    }
+}
+
+/// Waits for gvproxy to log that it accepts its guest, or to exit.
+async fn wait_until_ready(child: &mut Child, log: &Path) -> Result<(), NetworkError> {
+    const READY: &str = "waiting for clients";
+    let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if text.contains(READY) {
+            return Ok(());
+        }
+        let exited = child.try_wait()?.is_some();
+        if exited || tokio::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let reason = text
+                .lines()
+                .rev()
+                .find_map(|line| line.split("msg=").nth(1))
+                .unwrap_or("no log")
+                .trim_matches('"')
+                .to_owned();
+            return Err(NetworkError::Startup { log: reason });
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -266,7 +296,7 @@ mod tests {
             addressing: backend.addressing(),
             forwards: vec![
                 "8080:80".parse().expect("valid"),
-                "5353:53/udp".parse().expect("valid"),
+                "15353:53/udp".parse().expect("valid"),
             ],
             capture: None,
             state_dir: PathBuf::new(),
@@ -280,8 +310,63 @@ mod tests {
         assert!(yaml.contains("gatewayIP: 10.0.2.2"));
         assert!(yaml.contains("deviceIP: 10.0.2.15"));
         assert!(yaml.contains("\"127.0.0.1:8080\": \"10.0.2.15:80\""));
-        assert!(yaml.contains("\"udp:127.0.0.1:5353\": \"10.0.2.15:53\""));
+        assert!(yaml.contains("\"udp:127.0.0.1:15353\": \"10.0.2.15:53\""));
         assert_eq!(spec().addressing.dns, spec().addressing.gateway);
+    }
+
+    /// Talks to a real gvproxy with fvm's configuration: ARP for the gateway
+    /// must be answered through the stdio framing.
+    #[test]
+    #[ignore = "needs gvproxy.exe; run with FVM_GVPROXY=path --ignored"]
+    fn gvproxy_answers_arp_for_the_gateway() {
+        let binary = std::env::var_os("FVM_GVPROXY").expect("set FVM_GVPROXY");
+        let dir = std::env::temp_dir().join(format!("fvm-gvproxy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let config = dir.join(file::CONFIG);
+        std::fs::write(&config, config_yaml(&spec())).expect("config");
+        let mut child = Command::new(binary)
+            .arg("-config")
+            .arg(&config)
+            .args(["-listen-stdio", "accept", "-log-file"])
+            .arg(dir.join(file::LOG))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("gvproxy starts");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let mut stdout = child.stdout.take().expect("stdout");
+
+        let guest_mac = [0x02, 0, 0, 0, 0, 0x15];
+        let mut arp = Vec::new();
+        arp.extend_from_slice(&[0xff; 6]); // broadcast
+        arp.extend_from_slice(&guest_mac);
+        arp.extend_from_slice(&[0x08, 0x06]); // ARP
+        arp.extend_from_slice(&[0, 1, 0x08, 0, 6, 4, 0, 1]); // Ethernet/IPv4, request
+        arp.extend_from_slice(&guest_mac);
+        arp.extend_from_slice(&[10, 0, 2, 15]);
+        arp.extend_from_slice(&[0; 6]);
+        arp.extend_from_slice(&[10, 0, 2, 2]);
+        stdin
+            .write_all(&(arp.len() as u16).to_le_bytes())
+            .and_then(|()| stdin.write_all(&arp))
+            .and_then(|()| stdin.flush())
+            .expect("send");
+
+        let mut frame = vec![0u8; MAX_FRAME];
+        let reply = loop {
+            let len = read_frame(&mut stdout, &mut frame).unwrap_or_else(|err| {
+                let log = std::fs::read_to_string(dir.join(file::LOG)).unwrap_or_default();
+                panic!("no frame back ({err}); gvproxy log:\n{log}")
+            });
+            if frame[12..14] == [0x08, 0x06] && frame[20..22] == [0, 2] {
+                break frame[..len].to_vec();
+            }
+        };
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(&reply[28..32], &[10, 0, 2, 2], "the gateway answers");
+        assert_eq!(&reply[0..6], &guest_mac, "to the guest");
     }
 
     #[test]

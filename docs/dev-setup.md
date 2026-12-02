@@ -83,3 +83,32 @@ cargo xtask kernel        # builds Linux from fvm-images, installs runtime/vmlin
 ```sh
 cargo xtask dist          # target/dist/fvm-<version>-x86_64-linux, static, agent embedded
 ```
+
+## Windows 11
+
+fvm builds natively with the MSVC toolchain; protoc is bundled, and the
+Linux agent links with `rust-lld`, so nothing else is needed:
+
+```powershell
+cargo build --release -p fvm-cli   # target\release\fvm.exe
+cargo xtask dist                   # target\dist\fvm-<version>-x86_64-windows.exe, agent embedded
+```
+
+VMs need the Virtual Machine Platform feature (the one WSL2 uses) and the
+fvm service, which makes the Host Compute Service calls that need an
+administrator (ADR 0011):
+
+```powershell
+.\target\release\fvm.exe service install   # one UAC prompt
+.\target\release\fvm.exe setup             # gvproxy and fvm's kernel
+```
+
+While working on the broker itself, reinstalling after every build is
+slow. `scripts\dev-broker.ps1`, started once from an elevated PowerShell,
+runs `fvm __broker` in the foreground instead and restarts it whenever a new
+`fvm.exe` lands in `..\.fvm-dev\staged\`. Anything copied there runs
+elevated, so use it on your own machine only.
+
+Everything lives under `%LOCALAPPDATA%\fvm\data` (or `FVM_HOME`); the
+service's copy of fvm and its log are in `%ProgramFiles%\fvm` and
+`%ProgramData%\fvm\broker.log`.
