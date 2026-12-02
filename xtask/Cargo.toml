@@ -1,0 +1,21 @@
+[package]
+name = "xtask"
+description = "Development tasks for fvm: fetch runtime assets, build initramfs and dev images"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+flate2.workspace = true
+fvm-core.workspace = true
+fvm-driver-chv.workspace = true
+hex.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true

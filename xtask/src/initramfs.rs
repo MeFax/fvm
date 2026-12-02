@@ -1,0 +1,76 @@
+//! Builds the guest agent and packs it as the initramfs `/init`.
+
+use std::env;
+use std::fs::{self, File};
+use std::io::BufWriter;
+use std::path::PathBuf;
+use std::process::Command;
+
+use anyhow::{Context, Result};
+use fvm_core::paths::{Paths, asset};
+
+use crate::cpio;
+
+/// The agent is a static musl binary so it runs in any guest.
+const AGENT_TARGET: &str = "x86_64-unknown-linux-musl";
+const AGENT_PACKAGE: &str = "fvm-agent";
+
+pub(crate) fn build(paths: &Paths) -> Result<()> {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    crate::run(
+        Command::new(cargo)
+            .args([
+                "build",
+                "--release",
+                "--package",
+                AGENT_PACKAGE,
+                "--target",
+                AGENT_TARGET,
+            ])
+            .current_dir(workspace_root()),
+    )?;
+    let agent_path = target_dir()
+        .join(AGENT_TARGET)
+        .join("release")
+        .join(AGENT_PACKAGE);
+    let agent = fs::read(&agent_path).with_context(|| format!("read {}", agent_path.display()))?;
+
+    let dir = paths.runtime_assets();
+    fs::create_dir_all(&dir)?;
+    let dest = dir.join(asset::INITRAMFS);
+    let partial = dest.with_extension("partial");
+    let mut archive = cpio::Writer::new(BufWriter::new(File::create(&partial)?));
+    for (path, perm) in [
+        ("dev", 0o755),
+        ("proc", 0o555),
+        ("sys", 0o555),
+        ("run", 0o755),
+    ] {
+        archive.dir(path, perm)?;
+    }
+    archive.dir("tmp", 0o1777)?;
+    // The kernel opens /dev/console for PID 1's stdio before devtmpfs exists.
+    archive.char_device("dev/console", 0o600, 5, 1)?;
+    archive.file("init", 0o755, &agent)?;
+    archive
+        .finish()?
+        .into_inner()
+        .map_err(|err| err.into_error())?
+        .sync_all()?;
+    fs::rename(&partial, &dest)?;
+
+    println!(
+        "built     {} (agent {} KiB)",
+        dest.display(),
+        agent.len() / 1024
+    );
+    Ok(())
+}
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn target_dir() -> PathBuf {
+    env::var_os("CARGO_TARGET_DIR").map_or_else(|| workspace_root().join("target"), PathBuf::from)
+}
