@@ -15,6 +15,7 @@ path = "src/main.rs"
 clap.workspace = true
 fvm-core.workspace = true
 fvm-daemon.workspace = true
+fvm-image.workspace = true
 fvm-proto.workspace = true
 fvm-term.workspace = true
 fvm-transport.workspace = true

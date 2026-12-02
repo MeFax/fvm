@@ -69,6 +69,9 @@ pub(crate) enum CliError {
     Terminal(#[source] io::Error),
 
     #[error(transparent)]
+    Image(#[from] fvm_image::ImageError),
+
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
 
     #[error(transparent)]

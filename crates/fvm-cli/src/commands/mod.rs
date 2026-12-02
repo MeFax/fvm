@@ -32,6 +32,8 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Logs(args) => vm::logs(args).await,
         Command::Inspect(args) => vm::inspect(args).await,
         Command::Images => images::list(json),
+        Command::Pull(args) => images::pull(args, json).await,
+        Command::Rmi(args) => images::remove(args, json),
         Command::Daemon(command) => daemon::daemon(command, json).await,
         Command::Version => version(json),
     }

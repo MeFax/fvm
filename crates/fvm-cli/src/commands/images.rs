@@ -1,29 +1,39 @@
-//! `fvm images`: list local images.
+//! `fvm images`, `fvm pull`, `fvm rmi`.
 
-use std::path::Path;
 use std::process::ExitCode;
 
 use fvm_core::paths::Paths;
 use fvm_core::resources::ByteSize;
+use fvm_image::{ImageInfo, ImageStore, PullEvent};
 use serde::Serialize;
 
+use crate::cli::{ImageArg, ImagesArgs};
 use crate::error::CliError;
 use crate::output;
 
 #[derive(Serialize)]
 struct ImageView {
     name: String,
+    reference: Option<String>,
+    digest: Option<String>,
     size_bytes: u64,
 }
 
+impl From<&ImageInfo> for ImageView {
+    fn from(image: &ImageInfo) -> Self {
+        Self {
+            name: image.name.clone(),
+            reference: image.reference.clone(),
+            digest: image.digest.clone(),
+            size_bytes: image.size_bytes,
+        }
+    }
+}
+
 pub(crate) fn list(json: bool) -> Result<ExitCode, CliError> {
-    let paths = Paths::discover()?;
-    let images = local_images(&paths.images());
+    let images = store()?.list();
     if json {
-        let views: Vec<ImageView> = images
-            .into_iter()
-            .map(|(name, size_bytes)| ImageView { name, size_bytes })
-            .collect();
+        let views: Vec<ImageView> = images.iter().map(ImageView::from).collect();
         output::json(&views)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -32,27 +42,108 @@ pub(crate) fn list(json: bool) -> Result<ExitCode, CliError> {
         return Ok(ExitCode::SUCCESS);
     }
     let rows: Vec<Vec<String>> = images
-        .into_iter()
-        .map(|(name, size)| vec![name, ByteSize::from_bytes(size).to_string()])
+        .iter()
+        .map(|image| {
+            vec![
+                image.name.clone(),
+                ByteSize::from_bytes(image.size_bytes).human(),
+                image
+                    .digest
+                    .as_deref()
+                    .map_or_else(|| "local build".to_owned(), short_digest),
+            ]
+        })
         .collect();
-    output::table(&["NAME", "SIZE"], &rows);
+    output::table(&["NAME", "SIZE", "DIGEST"], &rows);
     Ok(ExitCode::SUCCESS)
 }
 
-/// Names and sizes of the images in `dir`, sorted by name.
-pub(crate) fn local_images(dir: &Path) -> Vec<(String, u64)> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+pub(crate) async fn pull(args: ImageArg, json: bool) -> Result<ExitCode, CliError> {
+    let image = pull_image(&store()?, &args.image, !json).await?;
+    if json {
+        output::json(&ImageView::from(&image))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn remove(args: ImagesArgs, json: bool) -> Result<ExitCode, CliError> {
+    let store = store()?;
+    for image in &args.images {
+        store.remove(image)?;
+        if !json {
+            println!("{image}");
+        }
+    }
+    if json {
+        output::json(&args.images)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Pulls `name` unless a local image already answers to it.
+pub(crate) async fn ensure(name: &str, show_progress: bool) -> Result<(), CliError> {
+    let store = store()?;
+    if store.resolve(name).is_none() {
+        pull_image(&store, name, show_progress).await?;
+    }
+    Ok(())
+}
+
+async fn pull_image(
+    store: &ImageStore,
+    name: &str,
+    show_progress: bool,
+) -> Result<ImageInfo, CliError> {
+    let progress = move |event: PullEvent| {
+        if !show_progress {
+            return;
+        }
+        match event {
+            PullEvent::Resolved {
+                reference,
+                layers,
+                bytes,
+                ..
+            } => eprintln!(
+                "Pulling {reference} ({layers} layers, {})",
+                ByteSize::from_bytes(bytes).human()
+            ),
+            PullEvent::AlreadyBuilt => eprintln!("  disk already built"),
+            PullEvent::Layer {
+                index,
+                total,
+                bytes,
+                cached,
+            } => eprintln!(
+                "  layer {index}/{total}  {}{}",
+                ByteSize::from_bytes(bytes).human(),
+                if cached { "  (cached)" } else { "" }
+            ),
+            PullEvent::Flattening => eprintln!("  merging layers"),
+            PullEvent::Formatting => eprintln!("  building the disk"),
+            _ => {}
+        }
     };
-    let mut images: Vec<_> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            (path.extension()? == "ext4").then_some(())?;
-            let name = path.file_stem()?.to_string_lossy().into_owned();
-            Some((name, entry.metadata().ok()?.len()))
-        })
-        .collect();
-    images.sort();
-    images
+    let image = store.pull(name, &progress).await?;
+    if show_progress {
+        eprintln!(
+            "Pulled {} ({})",
+            image.name,
+            ByteSize::from_bytes(image.size_bytes).human()
+        );
+    }
+    Ok(image)
+}
+
+fn store() -> Result<ImageStore, CliError> {
+    Ok(ImageStore::new(&Paths::discover()?))
+}
+
+/// `sha256:abcdef123456...` → `abcdef123456`.
+fn short_digest(digest: &str) -> String {
+    digest
+        .trim_start_matches("sha256:")
+        .chars()
+        .take(12)
+        .collect()
 }

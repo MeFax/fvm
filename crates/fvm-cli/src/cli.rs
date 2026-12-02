@@ -52,6 +52,11 @@ pub(crate) enum Command {
     Inspect(VmArg),
     /// List local images.
     Images,
+    /// Pull an image from a registry: `alpine`, `debian:13`,
+    /// `kalilinux/kali-rolling`, `ghcr.io/owner/image:tag`.
+    Pull(ImageArg),
+    /// Remove local images.
+    Rmi(ImagesArgs),
     /// Manage the background daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -178,6 +183,19 @@ pub(crate) struct LsArgs {
     /// Only VMs with this label (KEY=VALUE). Repeatable.
     #[arg(short, long = "label", value_name = "KEY=VALUE")]
     pub(crate) labels: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ImageArg {
+    /// Image reference.
+    pub(crate) image: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ImagesArgs {
+    /// Image names.
+    #[arg(required = true)]
+    pub(crate) images: Vec<String>,
 }
 
 #[derive(Debug, Args)]

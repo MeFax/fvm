@@ -26,6 +26,7 @@ pub(crate) async fn run(args: RunArgs, json: bool) -> Result<ExitCode, CliError>
     let options = exec_options(&args.exec, args.command.clone())?;
     let ephemeral = !args.detach || args.rm;
     let spec = vm_spec(&args, ephemeral)?;
+    crate::commands::images::ensure(&args.image, !json).await?;
     let mut daemon = connect().await?;
     let mut timings = Timings::start();
 
