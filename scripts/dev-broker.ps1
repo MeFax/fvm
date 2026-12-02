@@ -3,7 +3,8 @@
 # Watches $Stage for a new fvm.exe; when one appears it stops the running
 # broker, copies the new binary next to this runner and starts it again.
 # Close the window to stop. Development only: anything placed in $Stage
-# runs elevated.
+# runs elevated. This broker runs in your session, not session 0 like the
+# service, so start the daemon with FVM_DEV_BROKER=1 to accept it.
 #
 #   Start-Process pwsh -Verb RunAs -ArgumentList '-NoExit', '-File', 'scripts\dev-broker.ps1'
 

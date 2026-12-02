@@ -106,7 +106,9 @@ administrator (ADR 0011):
 While working on the broker itself, reinstalling after every build is
 slow. `scripts\dev-broker.ps1`, started once from an elevated PowerShell,
 runs `fvm __broker` in the foreground instead and restarts it whenever a new
-`fvm.exe` lands in `..\.fvm-dev\staged\`. Anything copied there runs
+`fvm.exe` lands in `..\.fvm-dev\staged\`. It runs in your session rather
+than in session 0 like the service, so start the daemon with
+`FVM_DEV_BROKER=1` for it to accept that broker. Anything copied there runs
 elevated, so use it on your own machine only.
 
 Everything lives under `%LOCALAPPDATA%\fvm\data` (or `FVM_HOME`); the

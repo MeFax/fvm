@@ -35,9 +35,7 @@ use tokio::io::AsyncReadExt;
 use tokio::net::windows::named_pipe::ClientOptions;
 use tokio::sync::{mpsc, watch};
 use tonic::{Request, Response, Status, Streaming};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-};
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
 use crate::schema::{self, DiskConfig, VmConfig};
 use crate::system::{self, System};
@@ -118,7 +116,8 @@ impl Broker for BrokerService {
             .map_err(|err| denied("identify the caller", &err))?;
         tracing::info!(vm = %config.id, user = %sid, "run");
 
-        let prepared = tokio::task::spawn_blocking(move || prepare(&config, &caller, &sid))
+        let caller = Arc::new(caller);
+        let prepared = tokio::task::spawn_blocking(move || prepare(&config, caller, &sid))
             .await
             .map_err(|err| Status::internal(err.to_string()))??;
 
@@ -181,6 +180,9 @@ fn validate(config: &ApiConfig) -> Result<(), Status> {
 /// A VM whose files are checked and held, ready to create.
 struct Prepared {
     id: String,
+    /// The caller, whose rights every change to a file's access goes
+    /// through.
+    caller: Arc<Token>,
     document: String,
     console_pipe: String,
     files: Vec<HeldFile>,
@@ -192,10 +194,10 @@ struct HeldFile {
     _handle: File,
 }
 
-fn prepare(config: &ApiConfig, caller: &Token, sid: &str) -> Result<Prepared, Status> {
+fn prepare(config: &ApiConfig, caller: Arc<Token>, sid: &str) -> Result<Prepared, Status> {
     let id = format!("{}-{}", brand::NAME, config.id);
     let hold = |path: &str, write: bool| {
-        hold_as(caller, path, write).map_err(|err| denied(&format!("open {path}"), &err))
+        hold_as(&caller, path, write).map_err(|err| denied(&format!("open {path}"), &err))
     };
     let kernel = hold(&config.kernel, false)?;
     let initrd = hold(&config.initrd, false)?;
@@ -233,30 +235,35 @@ fn prepare(config: &ApiConfig, caller: &Token, sid: &str) -> Result<Prepared, St
     files.extend(disks.into_iter().map(|(file, _)| file));
     Ok(Prepared {
         id,
+        caller,
         document,
         console_pipe,
         files,
     })
 }
 
-/// Opens `path` as the caller: first a handle that only pins the file (no
-/// delete sharing, so it cannot be renamed or replaced), then a check that
-/// the caller may read it, and write it when `write`.
+/// Opens `path` as the caller and keeps it open: read access makes the
+/// handle take part in sharing checks (a handle with attribute access only
+/// does not), and leaving out delete sharing keeps anyone from renaming or
+/// deleting the file while it is held. Also checks that the caller may write
+/// it when `write`.
 fn hold_as(caller: &Token, path: &str, write: bool) -> io::Result<HeldFile> {
     let _acting = caller.impersonate()?;
     let handle = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .open(path)?;
     if !handle.metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
     }
     let path = fvm_windows::final_path(&handle)?;
-    OpenOptions::new()
-        .read(true)
-        .write(write)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(&path)?;
+    if write {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)?;
+    }
     Ok(HeldFile {
         path,
         _handle: handle,
@@ -294,10 +301,17 @@ async fn supervise(
     tokio::spawn(relay_console(vm.console_pipe.clone(), events.clone()));
     let (id, document) = (vm.id.clone(), vm.document.clone());
     let paths: Vec<String> = vm.files.iter().map(|file| file.path.clone()).collect();
+    let caller = Arc::clone(&vm.caller);
     let started = tokio::task::spawn_blocking(move || -> io::Result<(Arc<System>, String)> {
         let system = System::create(&id, &document)?;
-        for path in &paths {
-            system::grant_vm_access(&id, path)?;
+        {
+            // Granting changes each file's ACL: do it with the caller's
+            // rights, so only files the caller may change can be granted,
+            // whatever the path points at by now.
+            let _acting = caller.impersonate()?;
+            for path in &paths {
+                system::grant_vm_access(&id, path)?;
+            }
         }
         system.start()?;
         let properties = system.properties("{}")?;
@@ -354,7 +368,11 @@ async fn supervise(
 async fn revoke(vm: &Prepared) {
     let id = vm.id.clone();
     let paths: Vec<String> = vm.files.iter().map(|file| file.path.clone()).collect();
+    let caller = Arc::clone(&vm.caller);
     let _ = tokio::task::spawn_blocking(move || {
+        let Ok(_acting) = caller.impersonate() else {
+            return;
+        };
         for path in paths {
             let _ = system::revoke_vm_access(&id, &path);
         }

@@ -14,7 +14,7 @@ use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
 };
 use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
-use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerSessionId};
 
 use crate::security::SecurityAttributes;
 
@@ -129,6 +129,19 @@ pub async fn connect(name: &str) -> io::Result<NamedPipeClient> {
             result => return result,
         }
     }
+}
+
+/// The session the server of a connected pipe runs in. Services run in
+/// session 0, which no signed-in user's process can join: a client that
+/// expects a service checks this to refuse a pipe instance someone else
+/// created under the same name.
+pub fn server_session(client: &NamedPipeClient) -> io::Result<u32> {
+    let mut session = 0;
+    // SAFETY: valid pipe handle; `session` is plain output.
+    if unsafe { GetNamedPipeServerSessionId(client.as_raw_handle(), &mut session) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(session)
 }
 
 #[cfg(test)]

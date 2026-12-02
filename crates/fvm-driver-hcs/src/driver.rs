@@ -49,7 +49,19 @@ impl HcsDriver {
 async fn connect() -> Result<BrokerClient<Channel>, DriverError> {
     let channel = Endpoint::from_static("http://broker")
         .connect_with_connector(service_fn(|_: Uri| async {
-            fvm_windows::pipe::connect(PIPE).await.map(TokioIo::new)
+            let pipe = fvm_windows::pipe::connect(PIPE).await?;
+            // Only the service may answer: it runs in session 0, where no
+            // user can start a process to impersonate it. A broker run by
+            // hand for development (scripts/dev-broker.ps1) is in the user's
+            // session; FVM_DEV_BROKER=1 accepts it.
+            let dev = std::env::var_os(fvm_core::brand::env_var("DEV_BROKER")).is_some();
+            if !dev && fvm_windows::pipe::server_session(&pipe)? != 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "the fvm broker pipe is not served by the fvm service",
+                ));
+            }
+            Ok::<_, std::io::Error>(TokioIo::new(pipe))
         }))
         .await
         .map_err(|_| {

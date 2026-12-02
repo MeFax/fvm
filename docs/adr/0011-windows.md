@@ -29,12 +29,20 @@ rights is narrow:
   command line and disks; callers never send HCS JSON.
 - It opens every file while impersonating the caller (found from the pipe
   client's process), with the access the VM needs, so a user can attach
-  only files they could open. A handle without delete sharing stays open
-  until the VM is gone, so the path cannot be swapped between the check and
-  HCS opening it.
+  only files they could open. A read handle without delete sharing stays
+  open until the VM is gone, so the file cannot be renamed or deleted
+  under it (a handle with attribute access only would not count: Windows
+  leaves such handles out of sharing checks).
+- It grants the VM access to each file (`HcsGrantVmAccess`, which edits
+  the file's ACL) while impersonating the caller too: whatever a path
+  points at, only a file the caller may change can be granted.
 - The VM's Hyper-V sockets admit only SYSTEM and the caller.
-- COM1 goes to a pipe the broker owns and streams to the caller, who writes
-  `console.log`.
+- Clients accept the broker pipe only when its server runs in session 0,
+  where services run and no signed-in user can start a process: write
+  access to a pipe includes creating instances of it, so another user
+  could otherwise answer in the broker's name.
+- COM1 goes to a pipe the VM worker creates; the broker reads it and
+  streams it to the caller, who writes `console.log`.
 
 **Transport.** The guest agent listens on vsock 1024 as before; the host
 reaches it as a Hyper-V socket (`AF_HYPERV`, the VM's runtime id, service
