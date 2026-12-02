@@ -1,0 +1,61 @@
+# fvm
+
+Fast, hardware-isolated Linux VMs from the command line.
+
+```sh
+fvm run ubuntu                      # a shell in a fresh VM, gone when you exit
+fvm run alpine -- uname -a          # one command, then the VM is removed
+echo hi | fvm run alpine -- tr a-z A-Z
+```
+
+fvm boots a real virtual machine (KVM on Linux, Hyper-V on Windows later) for
+every run, so untrusted programs, pentest tools and experiments never touch the
+host kernel. A full `fvm run alpine -- true` cycle (boot, run, power off, clean
+up) takes about 135 ms.
+
+> Status: phase 0 (validation). Linux hosts only. Not ready for use.
+
+## How it works
+
+```
+fvm (CLI) ──gRPC over hybrid vsock──► fvm-agent (PID 1 in the guest)
+    │                                     │
+    └─ Cloud Hypervisor (KVM) ────────────┘  kernel + initramfs, image as a read-only disk,
+                                              tmpfs overlay on top
+```
+
+- **fvm-agent** is a static binary in the initramfs. It mounts the image
+  read-only, puts a writable overlay on top, and serves exec/terminal/shutdown
+  over vsock. No cloud-init, no SSH, no serial console for interactive use.
+- **Terminals** are real pseudo-terminals in the guest. Size and resizes are
+  forwarded, `TERM`/`COLORTERM` are passed through, and bytes are never
+  interpreted, so colours and full-screen programs work.
+- **Exit codes** are the guest's: `127` when the command does not exist,
+  `128 + n` when it is killed by signal `n`, `125` when fvm itself fails.
+
+See [docs/plan.md](docs/plan.md) for the full plan (Turkish) and
+[docs/adr](docs/adr) for decisions.
+
+## Layout
+
+| Crate | Purpose |
+|---|---|
+| `fvm-core` | Domain types, names, the `Driver`/`Machine` ports. No platform code. |
+| `fvm-proto` | gRPC code generated from [`proto/`](proto). |
+| `fvm-transport` | Agent channel: hybrid vsock (host), vsock listener (guest). |
+| `fvm-driver-chv` | Cloud Hypervisor driver. |
+| `fvm-term` | Raw mode, terminal size, resize events. |
+| `fvm-agent` | Guest init and agent. |
+| `fvm-cli` | The `fvm` binary. |
+| `xtask` | Dev tasks: pinned downloads, initramfs, dev images. |
+
+## Development
+
+Needs a Linux host with `/dev/kvm` (WSL2 with nested virtualization works).
+See [docs/dev-setup.md](docs/dev-setup.md).
+
+```sh
+cargo xtask setup            # Cloud Hypervisor, kernel, initramfs, alpine image
+cargo xtask image ubuntu     # optional: Ubuntu 24.04 with htop, vim, strace
+cargo run -p fvm-cli -- run alpine
+```
