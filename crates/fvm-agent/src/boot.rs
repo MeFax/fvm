@@ -1,6 +1,10 @@
 //! Boot settings the host passed on the kernel command line.
 
+use std::net::Ipv4Addr;
+
 use fvm_core::cmdline::{self, key};
+
+use crate::net::{self, Ipv4Config};
 
 /// Settings read from `/proc/cmdline`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +15,8 @@ pub(crate) struct BootParams {
     pub(crate) root_fs: String,
     /// Hostname to set.
     pub(crate) hostname: Option<String>,
+    /// Network addressing; `None` when the VM has no network.
+    pub(crate) network: Option<Ipv4Config>,
 }
 
 impl BootParams {
@@ -19,15 +25,26 @@ impl BootParams {
             root: None,
             root_fs: "ext4".to_owned(),
             hostname: None,
+            network: None,
         };
+        let (mut cidr, mut gateway, mut dns) = (None, None, None);
         for (name, value) in cmdline::parse(cmdline) {
             match name {
                 key::ROOT => params.root = Some(value.to_owned()),
                 key::ROOT_FS => value.clone_into(&mut params.root_fs),
                 key::HOSTNAME => params.hostname = Some(value.to_owned()),
+                key::IP => cidr = net::parse_cidr(value),
+                key::GATEWAY => gateway = value.parse::<Ipv4Addr>().ok(),
+                key::DNS => dns = value.parse::<Ipv4Addr>().ok(),
                 _ => {}
             }
         }
+        params.network = cidr.map(|(address, prefix)| Ipv4Config {
+            address,
+            prefix,
+            gateway,
+            dns,
+        });
         params
     }
 }
@@ -42,10 +59,26 @@ mod tests {
         assert_eq!(params.root.as_deref(), Some("/dev/vda"));
         assert_eq!(params.root_fs, "ext4");
         assert_eq!(params.hostname.as_deref(), Some("lab"));
+        assert_eq!(params.network, None);
     }
 
     #[test]
     fn empty_cmdline_stays_in_initramfs() {
         assert_eq!(BootParams::from_cmdline("quiet").root, None);
+    }
+
+    #[test]
+    fn reads_network_settings() {
+        let params =
+            BootParams::from_cmdline("fvm.ip=10.0.2.15/24 fvm.gateway=10.0.2.2 fvm.dns=10.0.2.3");
+        assert_eq!(
+            params.network,
+            Some(Ipv4Config {
+                address: Ipv4Addr::new(10, 0, 2, 15),
+                prefix: 24,
+                gateway: Some(Ipv4Addr::new(10, 0, 2, 2)),
+                dns: Some(Ipv4Addr::new(10, 0, 2, 3)),
+            })
+        );
     }
 }

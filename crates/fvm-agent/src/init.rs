@@ -3,7 +3,6 @@
 use std::ffi::CStr;
 use std::fs;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::ExitCode;
 
 use rustix::mount::{MountFlags, mount, mount_move};
@@ -71,9 +70,7 @@ fn prepare() -> io::Result<()> {
     if let Some(hostname) = &params.hostname {
         set_hostname(hostname);
     }
-    if let Err(err) = bring_up_loopback() {
-        eprintln!("fvm-agent: cannot bring up lo: {err}");
-    }
+    crate::net::configure(params.network.as_ref());
     Ok(())
 }
 
@@ -150,34 +147,6 @@ fn set_hostname(hostname: &str) {
     if !hosts.split_whitespace().any(|word| word == hostname) {
         let _ = fs::write("/etc/hosts", format!("{hosts}127.0.1.1\t{hostname}\n"));
     }
-}
-
-fn bring_up_loopback() -> io::Result<()> {
-    // SAFETY: a plain socket(2) call; the descriptor is owned right away.
-    let socket = unsafe {
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        OwnedFd::from_raw_fd(fd)
-    };
-    // SAFETY: `ifreq` is plain data; all-zero is a valid value.
-    let mut request: libc::ifreq = unsafe { std::mem::zeroed() };
-    for (slot, byte) in request.ifr_name.iter_mut().zip(b"lo") {
-        *slot = *byte as libc::c_char;
-    }
-    // SAFETY: SIOCGIFFLAGS/SIOCSIFFLAGS read and write `ifr_flags` of a
-    // correctly sized, NUL-terminated `ifreq`.
-    unsafe {
-        if libc::ioctl(socket.as_raw_fd(), libc::SIOCGIFFLAGS as _, &mut request) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        request.ifr_ifru.ifru_flags |= (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
-        if libc::ioctl(socket.as_raw_fd(), libc::SIOCSIFFLAGS as _, &request) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
 }
 
 /// Waits for signals forever: reaps orphans and powers off on request or
