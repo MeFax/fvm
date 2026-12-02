@@ -967,6 +967,7 @@ version = "0.0.1"
 dependencies = [
  "crossterm",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

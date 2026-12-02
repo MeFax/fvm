@@ -37,6 +37,9 @@ pub fn size() -> io::Result<TermSize> {
 /// including on early returns and panics that unwind.
 #[derive(Debug)]
 pub struct RawMode {
+    #[cfg(windows)]
+    console: windows::Saved,
+    #[cfg(not(windows))]
     _private: (),
 }
 
@@ -44,13 +47,98 @@ impl RawMode {
     /// Switches the terminal to raw mode.
     pub fn enable() -> io::Result<Self> {
         crossterm::terminal::enable_raw_mode()?;
-        Ok(Self { _private: () })
+        Ok(Self {
+            #[cfg(windows)]
+            console: windows::Saved::switch()?,
+            #[cfg(not(windows))]
+            _private: (),
+        })
     }
 }
 
 impl Drop for RawMode {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        self.console.restore();
         let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
+/// The Windows console speaks the guest's language only when asked to:
+/// keys as VT escape sequences, output with VT sequences interpreted, and
+/// UTF-8 both ways instead of the legacy code page.
+#[cfg(windows)]
+mod windows {
+    use std::io;
+
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_MODE, DISABLE_NEWLINE_AUTO_RETURN, ENABLE_PROCESSED_OUTPUT,
+        ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleCP,
+        GetConsoleMode, GetConsoleOutputCP, GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        SetConsoleCP, SetConsoleMode, SetConsoleOutputCP,
+    };
+
+    const UTF8: u32 = 65001;
+
+    /// Console settings to put back.
+    #[derive(Debug)]
+    pub(super) struct Saved {
+        input: (HANDLE, CONSOLE_MODE),
+        output: (HANDLE, CONSOLE_MODE),
+        code_pages: (u32, u32),
+    }
+
+    // SAFETY: console handles may be used from any thread.
+    unsafe impl Send for Saved {}
+
+    impl Saved {
+        pub(super) fn switch() -> io::Result<Self> {
+            let input = mode(STD_INPUT_HANDLE)?;
+            let output = mode(STD_OUTPUT_HANDLE)?;
+            // SAFETY: plain queries and setters on this process's console.
+            let saved = unsafe {
+                let saved = Self {
+                    input,
+                    output,
+                    code_pages: (GetConsoleCP(), GetConsoleOutputCP()),
+                };
+                SetConsoleMode(input.0, input.1 | ENABLE_VIRTUAL_TERMINAL_INPUT);
+                SetConsoleMode(
+                    output.0,
+                    output.1
+                        | ENABLE_PROCESSED_OUTPUT
+                        | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+                        | DISABLE_NEWLINE_AUTO_RETURN,
+                );
+                SetConsoleCP(UTF8);
+                SetConsoleOutputCP(UTF8);
+                saved
+            };
+            Ok(saved)
+        }
+
+        pub(super) fn restore(&self) {
+            // SAFETY: puts back what `switch` read.
+            unsafe {
+                SetConsoleMode(self.input.0, self.input.1);
+                SetConsoleMode(self.output.0, self.output.1);
+                SetConsoleCP(self.code_pages.0);
+                SetConsoleOutputCP(self.code_pages.1);
+            }
+        }
+    }
+
+    fn mode(which: u32) -> io::Result<(HANDLE, CONSOLE_MODE)> {
+        // SAFETY: plain queries; `mode` is written by the call.
+        unsafe {
+            let handle = GetStdHandle(which);
+            let mut mode = 0;
+            if GetConsoleMode(handle, &mut mode) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok((handle, mode))
+        }
     }
 }
 
