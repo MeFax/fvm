@@ -501,13 +501,13 @@ fvm/
 - [x] Çıktı: ADR 0001 (mimari) + ADR 0002 (Faz 0 sonuçları); karar: devam
 
 ### Faz 1: Linux MVP
-- [ ] `run / shell / exec / cp / ls / stop / start / rm`, geçici ve kalıcı VM
-- [ ] Resmi imajlar (Ubuntu, Debian, Fedora, Arch, Alpine), OCI'dan çekme, imza doğrulama
-- [ ] `nat`, `none`, `open` ağ, port yönlendirme, VM içinde VPN (tun)
-- [ ] `fvm diff` (ucuz, odak özelliği)
-- [ ] `fvmd` (kullanıcı servisi), `fvm setup`, `fvm doctor`
-- [ ] `--json` her yerde, harici komut eklentileri, `SKILL.md`
-- [ ] Kendi çekirdek derlememiz (`fvm-images`)
+- [x] `run / shell / exec / cp / ls / stop / start / rm`, geçici ve kalıcı VM (ADR 0005)
+- [ ] Resmi imajlar (Ubuntu, Debian, Fedora, Arch, Alpine), OCI'dan çekme, imza doğrulama. Çekme bitti; Ubuntu 24.04/26.04, Debian 13, Fedora 45, Arch, Alpine ve Kali Docker Hub'dan açılıyor (ajan hazır 109-126 ms). İmza doğrulama ve kendi imaj kataloğumuz kaldı
+- [x] `nat`, `none`, `open` ağ, port yönlendirme, VM içinde VPN: tun ve WireGuard misafirde doğrulandı; `nat` LAN filtresi ADR 0008
+- [x] `fvm diff` (ucuz, odak özelliği)
+- [x] `fvmd`, `fvm setup`, `fvm doctor` (daemon ihtiyaç anında başlıyor; systemd kullanıcı birimi yok)
+- [x] `--json` her yerde, harici komut eklentileri (`fvm-NAME`), `skills/fvm/SKILL.md`
+- [x] Kendi çekirdek derlememiz (`fvm-images`, 6.18.66). fvm-images sürümleri private olduğu için `fvm setup` henüz Cloud Hypervisor'ın çekirdeğini indiriyor
 
 ### Faz 2: Windows + pentest
 - [ ] HCS sürücüsü (deneysel iskelet: ADR 0009, henüz VM açmadı), `fvmd` Windows servisi, gvproxy over hvsock, imzalı binary
