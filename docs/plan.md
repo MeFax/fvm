@@ -510,7 +510,7 @@ fvm/
 - [ ] Kendi çekirdek derlememiz (`fvm-images`)
 
 ### Faz 2: Windows + pentest
-- [ ] HCS sürücüsü, `fvmd` Windows servisi, gvproxy over hvsock, imzalı binary
+- [ ] HCS sürücüsü (deneysel iskelet: ADR 0009, henüz VM açmadı), `fvmd` Windows servisi, gvproxy over hvsock, imzalı binary
 - [ ] `bridge` ağ modu (Linux)
 - [ ] snapshot / restore / fork (kimlik hijyeniyle), `fvm net capture`
 
