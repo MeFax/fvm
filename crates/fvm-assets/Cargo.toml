@@ -1,0 +1,18 @@
+[package]
+name = "fvm-assets"
+description = "Runtime assets for fvm: pinned downloads and the embedded agent initramfs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hex.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
+
+[lints]
+workspace = true
