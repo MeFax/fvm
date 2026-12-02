@@ -79,3 +79,26 @@ pub fn final_path(file: &std::fs::File) -> io::Result<String> {
         };
     }
 }
+
+/// Stops this process's standard handles from leaking into children.
+///
+/// Windows children inherit every inheritable handle, not only the ones
+/// given as their standard streams. A background process started from a
+/// terminal would otherwise hold the terminal's pipes open, and a pipeline
+/// such as `fvm run ... | more` would never see its end.
+pub fn keep_std_handles_private() {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: plain handle queries and flag changes on our own handles;
+        // invalid or null handles make the call fail harmlessly.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
