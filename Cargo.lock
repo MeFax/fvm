@@ -825,6 +825,7 @@ dependencies = [
  "fvm-core",
  "fvm-daemon",
  "fvm-image",
+ "fvm-net",
  "fvm-proto",
  "fvm-term",
  "fvm-transport",

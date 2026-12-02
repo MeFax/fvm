@@ -34,5 +34,8 @@ tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+fvm-net.workspace = true
+
 [lints]
 workspace = true

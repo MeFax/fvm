@@ -88,6 +88,7 @@ pub(crate) async fn doctor(json: bool) -> Result<ExitCode, CliError> {
         check_kvm(),
         check_assets(&paths),
         check_passt(&paths),
+        check_egress(),
         check_mkfs(),
         check_space(&paths),
         check_daemon(&paths).await,
@@ -190,6 +191,30 @@ fn check_passt(paths: &Paths) -> Check {
         )
         .fix("install passt: apt/dnf/pacman install passt"),
     }
+}
+
+/// `--net nat` runs passt under a seccomp filter; without it nat VMs fail
+/// to start rather than run unfiltered.
+#[cfg(target_os = "linux")]
+fn check_egress() -> Check {
+    match fvm_net::probe_egress_filter() {
+        Ok(()) => Check::new(
+            "filter",
+            Status::Ok,
+            "nat keeps guests off LAN and host addresses",
+        ),
+        Err(err) => Check::new(
+            "filter",
+            Status::Warn,
+            format!("--net nat is unavailable: {err}"),
+        )
+        .fix("needs Linux 5.5 or newer with seccomp; meanwhile use --net open or --net none"),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn check_egress() -> Check {
+    Check::new("filter", Status::Warn, "--net nat needs Linux")
 }
 
 fn check_mkfs() -> Check {
