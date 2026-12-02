@@ -3,7 +3,8 @@
 //! Stand-in for the OCI image store of phase 1. `mke2fs -d <tarball>` keeps
 //! file ownership without root privileges.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::BufWriter;
 use std::path::Path;
 use std::process::Command;
 
@@ -111,28 +112,19 @@ fn mmdebstrap(tarball: &Path) -> Result<()> {
     .context("mmdebstrap failed; it needs the `mmdebstrap` and `uidmap` packages")
 }
 
-/// Creates a journal-less ext4 image sized for the tarball's content. The
-/// image is attached read-only, so a journal would only cost space.
+/// Turns a root file system tarball into a disk, through the same flatten
+/// and format steps as pulled images.
 fn make_ext4(tarball: &Path, dest: &Path) -> Result<()> {
-    let content = fs::metadata(tarball)?.len();
-    // Compressed tarballs expand roughly threefold; plain ones need slack for
-    // inodes and metadata.
-    let factor = if tarball.extension().is_some_and(|ext| ext == "gz") {
-        3
-    } else {
-        1
-    };
-    let size_mib = content * factor / (1024 * 1024) * 3 / 2 + 64;
+    let flat = dest.with_extension("tar.partial");
     let partial = dest.with_extension("partial");
-    let _ = fs::remove_file(&partial);
-    crate::run(
-        Command::new("mkfs.ext4")
-            .args(["-q", "-F", "-L", "fvm-root", "-O", "^has_journal", "-d"])
-            .arg(tarball)
-            .arg(&partial)
-            .arg(format!("{size_mib}M")),
+    let flattened = fvm_image::flatten::flatten(
+        &[tarball.to_path_buf()],
+        BufWriter::new(File::create(&flat)?),
     )
-    .context("mkfs.ext4 failed; `-d <tarball>` needs e2fsprogs 1.47.1+ and libarchive")?;
+    .context("cannot read the root file system tarball")?;
+    let formatted = fvm_image::ext4::from_tar(&flat, &partial, flattened.entries);
+    let _ = fs::remove_file(&flat);
+    formatted.context("building the disk failed")?;
     fs::rename(&partial, dest)?;
     Ok(())
 }
