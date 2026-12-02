@@ -1,0 +1,154 @@
+syntax = "proto3";
+
+package fvm.daemon.v1;
+
+// The fvm daemon owns every VM of one user: it boots them, keeps their
+// network backends running, records their state and removes ephemeral ones.
+// Clients (the CLI, plugins, SDKs) reach it over a unix socket.
+//
+// Running commands inside a VM is not part of this API: clients ask for the
+// VM's agent endpoint and talk to the agent directly.
+service Daemon {
+  // Handshake: the client checks the daemon's API version.
+  rpc Hello(HelloRequest) returns (HelloResponse);
+
+  rpc CreateVm(CreateVmRequest) returns (Vm);
+  // Boots a VM and returns once its agent answers.
+  rpc StartVm(VmRef) returns (Vm);
+  // Asks the guest to power off; kills it after the timeout.
+  rpc StopVm(StopVmRequest) returns (Vm);
+  rpc RemoveVm(RemoveVmRequest) returns (RemoveVmResponse);
+  rpc GetVm(VmRef) returns (Vm);
+  rpc ListVms(ListVmsRequest) returns (ListVmsResponse);
+
+  // Keeps an ephemeral VM alive for as long as the call is open. When the
+  // client disconnects, the daemon stops and removes the VM. Used by
+  // `fvm run` so a killed CLI never leaks a VM.
+  rpc Hold(VmRef) returns (stream HoldEvent);
+
+  // Stops the daemon after stopping every VM.
+  rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+}
+
+message HelloRequest {
+  uint32 api_version = 1;
+  string client_version = 2;
+}
+
+message HelloResponse {
+  uint32 api_version = 1;
+  string daemon_version = 2;
+  uint32 pid = 3;
+  // Identifies the daemon's executable (path and modification time). A
+  // client built from a newer executable can restart an idle daemon.
+  string build = 4;
+  // VMs currently running.
+  uint32 running_vms = 5;
+}
+
+// A VM by id, id prefix or name.
+message VmRef {
+  string vm = 1;
+}
+
+enum NetworkMode {
+  NETWORK_MODE_UNSPECIFIED = 0;
+  NETWORK_MODE_NAT = 1;
+  NETWORK_MODE_OPEN = 2;
+  NETWORK_MODE_NONE = 3;
+}
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_TCP = 1;
+  PROTOCOL_UDP = 2;
+}
+
+message PortForward {
+  Protocol protocol = 1;
+  uint32 host_port = 2;
+  uint32 guest_port = 3;
+}
+
+message VmSpec {
+  // Unique name; also the guest hostname. Empty: generated.
+  string name = 1;
+  // Local image name.
+  string image = 2;
+  uint32 cpus = 3;
+  uint64 memory_bytes = 4;
+  NetworkMode network = 5;
+  repeated PortForward ports = 6;
+  // Absolute path of a pcap file to record traffic to; empty for none.
+  string capture_path = 7;
+  // Removed when it stops, and when the client holding it disconnects.
+  bool ephemeral = 8;
+  // Size of the persistent writable disk; 0 keeps writes in memory only.
+  uint64 disk_bytes = 9;
+  map<string, string> labels = 10;
+}
+
+enum VmState {
+  VM_STATE_UNSPECIFIED = 0;
+  VM_STATE_CREATED = 1;
+  VM_STATE_STARTING = 2;
+  VM_STATE_RUNNING = 3;
+  VM_STATE_STOPPING = 4;
+  VM_STATE_STOPPED = 5;
+  VM_STATE_FAILED = 6;
+}
+
+message Vm {
+  string id = 1;
+  string name = 2;
+  VmSpec spec = 3;
+  VmState state = 4;
+  // Unix socket of the VMM's hybrid vsock, and the agent's port. Set while
+  // the VM runs.
+  string agent_socket = 5;
+  uint32 agent_port = 6;
+  // Guest IPv4 address, when the VM has a network.
+  string address = 7;
+  int64 created_unix = 8;
+  int64 started_unix = 9;
+  // Milliseconds from launch until the agent answered.
+  uint64 boot_ms = 10;
+  // Why the VM failed, when it did.
+  string error = 11;
+  string console_log = 12;
+}
+
+message CreateVmRequest {
+  VmSpec spec = 1;
+}
+
+message StopVmRequest {
+  string vm = 1;
+  // Kill without asking the guest.
+  bool force = 2;
+}
+
+message RemoveVmRequest {
+  string vm = 1;
+  // Stop it first if it runs.
+  bool force = 2;
+}
+
+message RemoveVmResponse {}
+
+message ListVmsRequest {
+  // Only VMs carrying all of these labels.
+  map<string, string> labels = 1;
+}
+
+message ListVmsResponse {
+  repeated Vm vms = 1;
+}
+
+message HoldEvent {
+  Vm vm = 1;
+}
+
+message ShutdownRequest {}
+
+message ShutdownResponse {}

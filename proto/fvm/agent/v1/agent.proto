@@ -22,6 +22,58 @@ service Agent {
 
   // Flushes file systems and powers the VM off after replying.
   rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+
+  // Lists what changed in the root file system compared with the image:
+  // the contents of the overlay's upper layer.
+  rpc Diff(DiffRequest) returns (stream DiffEntry);
+
+  // Streams a tar archive of a guest path.
+  rpc CopyOut(CopyOutRequest) returns (stream Chunk);
+
+  // Unpacks a tar archive into a guest directory. The first request carries
+  // `destination`; the following ones carry the archive bytes.
+  rpc CopyIn(stream CopyInRequest) returns (CopyInResponse);
+}
+
+message DiffRequest {}
+
+message DiffEntry {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // Not in the image.
+    KIND_ADDED = 1;
+    // In the image, changed or replaced.
+    KIND_MODIFIED = 2;
+    // In the image, removed.
+    KIND_DELETED = 3;
+  }
+  Kind kind = 1;
+  // Absolute path in the guest.
+  string path = 2;
+  bool is_dir = 3;
+  uint64 size = 4;
+}
+
+message CopyOutRequest {
+  // Absolute guest path of a file or directory.
+  string path = 1;
+}
+
+message Chunk {
+  bytes data = 1;
+}
+
+message CopyInRequest {
+  oneof msg {
+    // Absolute guest directory to unpack into; created when missing.
+    string destination = 1;
+    bytes data = 2;
+  }
+}
+
+message CopyInResponse {
+  // Entries unpacked.
+  uint64 entries = 1;
 }
 
 message HelloRequest {

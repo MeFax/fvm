@@ -11,3 +11,12 @@ pub mod agent {
         tonic::include_proto!("fvm.agent.v1");
     }
 }
+
+/// The daemon API.
+pub mod daemon {
+    /// Version 1 of the daemon API.
+    pub mod v1 {
+        #![allow(missing_debug_implementations, unreachable_pub, clippy::all)]
+        tonic::include_proto!("fvm.daemon.v1");
+    }
+}
