@@ -27,6 +27,17 @@ up) takes about 135 ms.
 
 > Status: early development. Linux hosts only.
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/MeFax/fvm/main/scripts/install.sh | sh
+```
+
+One static binary for x86_64 Linux, installed to `~/.local/bin`, followed by
+`fvm setup` (VMM and kernel download) and `fvm doctor` (host checks with fixes).
+Needs `/dev/kvm`, e2fsprogs 1.47.1+ with libarchive, and passt for networking.
+On Windows, `install.ps1` installs into WSL2 until native support ships.
+
 ## How it works
 
 ```

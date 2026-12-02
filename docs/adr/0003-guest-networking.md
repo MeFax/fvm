@@ -67,3 +67,16 @@ Options for closing it, to decide in phase 1:
 - Shared guest memory is on whenever networking is.
 - The extra boot time of the network device is worth investigating
   (virtio-net probe or shared memory set-up).
+
+## Addendum: the cost of shared memory
+
+vhost-user needs `--memory shared=on`, and shared (memfd) guest memory makes
+the guest kernel boot slower: with a 1 GB guest, `/init` runs after ~125 ms
+instead of ~70 ms, with no network device at all; smaller guests pay less
+(~100 ms at 256 MB). passt itself starts in ~7 ms. Huge pages would avoid
+the cost but need root to reserve.
+
+The alternative that avoids shared memory is to run the VMM inside a user
+and network namespace connected by pasta, with an ordinary TAP device. The
+same namespace is where nftables can enforce the LAN filter, so both are
+evaluated together.

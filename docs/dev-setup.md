@@ -64,3 +64,22 @@ removed when the run ends.
 
 - `fvm -v` / `-vv` / `-vvv`, or `FVM_LOG=debug`, for host logs.
 - When a boot fails, fvm prints the tail of the hypervisor and console logs.
+
+## The fvm kernel
+
+`fvm setup` installs Cloud Hypervisor's kernel. To develop with fvm's own
+kernel (erofs, BTF, full netfilter), clone `fvm-images` next to this
+repository and run:
+
+```sh
+sudo apt-get install -y bc flex bison libelf-dev libssl-dev dwarves
+cargo xtask kernel        # builds Linux from fvm-images, installs runtime/vmlinux
+```
+
+`fvm setup` keeps a kernel you installed yourself.
+
+## Release builds
+
+```sh
+cargo xtask dist          # target/dist/fvm-<version>-x86_64-linux, static, agent embedded
+```
