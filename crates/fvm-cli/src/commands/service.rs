@@ -34,9 +34,11 @@ pub(crate) fn service(command: ServiceCommand, json: bool) -> Result<ExitCode, C
     match command {
         ServiceCommand::Install => elevated("service install", install)?,
         ServiceCommand::Uninstall => elevated("service uninstall", uninstall)?,
-        ServiceCommand::Status => return status(json),
+        ServiceCommand::Status => {}
     }
-    Ok(ExitCode::SUCCESS)
+    // The elevated half printed into its own window, which is gone: say
+    // where things stand here.
+    status(json)
 }
 
 /// Runs `action` here when elevated; otherwise asks for administrator
@@ -84,7 +86,7 @@ fn install() -> Result<(), CliError> {
     if let Some(dir) = exe.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::copy(std::env::current_exe()?, &exe)?;
+    copy_when_free(&std::env::current_exe()?, &exe)?;
 
     let info = ServiceInfo {
         name: OsString::from(SERVICE),
@@ -108,6 +110,21 @@ fn install() -> Result<(), CliError> {
     service.start(&[] as &[&str]).map_err(service_error)?;
     println!("installed and started the fvm service ({})", exe.display());
     Ok(())
+}
+
+/// Copies `from` over `to`, waiting for a process that just stopped to
+/// release the old file.
+fn copy_when_free(from: &std::path::Path, to: &std::path::Path) -> Result<(), CliError> {
+    let deadline = std::time::Instant::now() + STOP_TIMEOUT;
+    loop {
+        match std::fs::copy(from, to) {
+            Ok(_) => return Ok(()),
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
 }
 
 fn uninstall() -> Result<(), CliError> {
@@ -157,7 +174,7 @@ fn status(json: bool) -> Result<ExitCode, CliError> {
     if json {
         crate::output::json(&serde_json::json!({ "service": state }))?;
     } else {
-        println!("{state}");
+        println!("fvm service: {state}");
     }
     Ok(ExitCode::SUCCESS)
 }
