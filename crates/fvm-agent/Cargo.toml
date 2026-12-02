@@ -1,0 +1,29 @@
+[package]
+name = "fvm-agent"
+description = "The fvm guest agent: PID 1 init and gRPC server inside every VM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fvm-agent"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fvm-core.workspace = true
+fvm-proto.workspace = true
+fvm-transport.workspace = true
+futures.workspace = true
+libc.workspace = true
+rustix = { workspace = true, features = ["fs", "mount", "process", "pty", "termios", "system", "stdio"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "io-util", "net", "sync", "time", "signal"] }
+tokio-stream.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
