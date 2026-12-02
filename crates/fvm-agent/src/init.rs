@@ -63,7 +63,7 @@ fn prepare() -> io::Result<()> {
     mount_api_filesystems()?;
     let params = BootParams::from_cmdline(&fs::read_to_string("/proc/cmdline")?);
     match &params.root {
-        Some(device) => switch_root(device, &params.root_fs)?,
+        Some(device) => switch_root(device, &params.root_fs, params.rw.as_deref())?,
         None => mount_fs("tmpfs", "/run", "tmpfs", nosuid_nodev(), Some(c"mode=0755"))?,
     }
     mount_fs("tmpfs", "/tmp", "tmpfs", nosuid_nodev(), Some(c"mode=1777"))?;
@@ -71,6 +71,8 @@ fn prepare() -> io::Result<()> {
         set_hostname(hostname);
     }
     crate::net::configure(params.network.as_ref());
+    // `Diff` should not report the agent's own housekeeping.
+    crate::files::remember_own_files(&["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"]);
     Ok(())
 }
 
@@ -101,13 +103,18 @@ fn mount_api_filesystems() -> io::Result<()> {
     )
 }
 
-/// Assembles `lower (image, read-only) + upper (tmpfs)` as an overlay and
-/// makes it the root file system, like `switch_root(8)` does.
-fn switch_root(device: &str, fs_type: &str) -> io::Result<()> {
+/// Assembles `lower (image, read-only) + upper` as an overlay and makes it
+/// the root file system, like `switch_root(8)` does. The upper layer lives on
+/// `rw_device` (ext4) when given, so changes survive a reboot; otherwise on
+/// tmpfs and they vanish with the VM.
+fn switch_root(device: &str, fs_type: &str, rw_device: Option<&str>) -> io::Result<()> {
     use staging::{LOWER, ROOT, RW, UPPER, WORK};
 
     mount_fs(device, LOWER, fs_type, MountFlags::RDONLY, None)?;
-    mount_fs("tmpfs", RW, "tmpfs", nosuid_nodev(), Some(c"mode=0755"))?;
+    match rw_device {
+        Some(rw) => mount_fs(rw, RW, "ext4", nosuid_nodev(), None)?,
+        None => mount_fs("tmpfs", RW, "tmpfs", nosuid_nodev(), Some(c"mode=0755"))?,
+    }
     fs::create_dir_all(UPPER)?;
     fs::create_dir_all(WORK)?;
     mount_fs(

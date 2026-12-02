@@ -19,7 +19,8 @@ futures.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["fs", "mount", "process", "pty", "termios", "system", "stdio"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "io-util", "net", "sync", "time", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "io-util", "net", "sync", "time", "signal", "fs"] }
+tar.workspace = true
 tokio-stream.workspace = true
 tonic.workspace = true
 tracing.workspace = true

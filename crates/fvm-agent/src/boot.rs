@@ -15,6 +15,8 @@ pub(crate) struct BootParams {
     pub(crate) root_fs: String,
     /// Hostname to set.
     pub(crate) hostname: Option<String>,
+    /// Device for the writable layer; `None` keeps writes in memory.
+    pub(crate) rw: Option<String>,
     /// Network addressing; `None` when the VM has no network.
     pub(crate) network: Option<Ipv4Config>,
 }
@@ -25,6 +27,7 @@ impl BootParams {
             root: None,
             root_fs: "ext4".to_owned(),
             hostname: None,
+            rw: None,
             network: None,
         };
         let (mut cidr, mut gateway, mut dns) = (None, None, None);
@@ -33,6 +36,7 @@ impl BootParams {
                 key::ROOT => params.root = Some(value.to_owned()),
                 key::ROOT_FS => value.clone_into(&mut params.root_fs),
                 key::HOSTNAME => params.hostname = Some(value.to_owned()),
+                key::RW => params.rw = Some(value.to_owned()),
                 key::IP => cidr = net::parse_cidr(value),
                 key::GATEWAY => gateway = value.parse::<Ipv4Addr>().ok(),
                 key::DNS => dns = value.parse::<Ipv4Addr>().ok(),

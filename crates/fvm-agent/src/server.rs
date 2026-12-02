@@ -8,13 +8,18 @@ use fvm_core::agent::{PROTOCOL_VERSION, VSOCK_PORT, capability};
 use fvm_core::brand;
 use fvm_proto::agent::v1::agent_server::{Agent, AgentServer};
 use fvm_proto::agent::v1::{
-    ExecRequest, HelloRequest, HelloResponse, ShutdownRequest, ShutdownResponse,
+    Chunk, CopyInRequest, CopyInResponse, CopyOutRequest, DiffEntry, DiffRequest, ExecRequest,
+    HelloRequest, HelloResponse, ShutdownRequest, ShutdownResponse, copy_in_request,
 };
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 use tracing_subscriber::EnvFilter;
 
 /// Delay between answering `Shutdown` and powering off, so the reply leaves.
 const SHUTDOWN_DELAY: Duration = Duration::from_millis(20);
+/// Messages queued per streaming call.
+const STREAM_QUEUE: usize = 16;
 
 /// Runs the server until it fails. Starts its own async runtime, so it must
 /// be called from a process without one (it runs right after fork).
@@ -83,7 +88,11 @@ impl Agent for AgentService {
                 "protocol version mismatch"
             );
         }
-        let mut capabilities = vec![capability::EXEC_TTY, capability::EXEC_SIGNAL];
+        let mut capabilities = vec![
+            capability::EXEC_TTY,
+            capability::EXEC_SIGNAL,
+            capability::FILES_COPY,
+        ];
         if Path::new("/run/fvm/rw/upper").is_dir() {
             capabilities.push(capability::ROOT_OVERLAY);
         }
@@ -120,6 +129,69 @@ impl Agent for AgentService {
             crate::init::power_off();
         });
         Ok(Response::new(ShutdownResponse {}))
+    }
+
+    type DiffStream = ReceiverStream<Result<DiffEntry, Status>>;
+
+    async fn diff(
+        &self,
+        _request: Request<DiffRequest>,
+    ) -> Result<Response<Self::DiffStream>, Status> {
+        let entries = tokio::task::spawn_blocking(crate::files::diff)
+            .await
+            .map_err(|err| Status::internal(err.to_string()))??;
+        let (tx, rx) = mpsc::channel(STREAM_QUEUE);
+        tokio::spawn(async move {
+            for entry in entries {
+                if tx.send(Ok(entry)).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    type CopyOutStream = ReceiverStream<Result<Chunk, Status>>;
+
+    async fn copy_out(
+        &self,
+        request: Request<CopyOutRequest>,
+    ) -> Result<Response<Self::CopyOutStream>, Status> {
+        let path = request.into_inner().path;
+        tracing::info!(%path, "copy out");
+        crate::files::copy_out(&path).map(|rx| Response::new(ReceiverStream::new(rx)))
+    }
+
+    async fn copy_in(
+        &self,
+        request: Request<Streaming<CopyInRequest>>,
+    ) -> Result<Response<CopyInResponse>, Status> {
+        let mut stream = request.into_inner();
+        let first = stream
+            .message()
+            .await?
+            .ok_or_else(|| Status::invalid_argument("empty copy-in stream"))?;
+        let Some(copy_in_request::Msg::Destination(destination)) = first.msg else {
+            return Err(Status::invalid_argument(
+                "the first copy-in request must be `destination`",
+            ));
+        };
+        tracing::info!(%destination, "copy in");
+        let (tx, rx) = mpsc::channel(STREAM_QUEUE);
+        let pump = async move {
+            while let Some(request) = stream.message().await? {
+                if let Some(copy_in_request::Msg::Data(data)) = request.msg
+                    && tx.send(data).await.is_err()
+                {
+                    break; // Unpacking stopped; its error is reported below.
+                }
+            }
+            Ok::<(), Status>(())
+        };
+        let (pumped, unpacked) = tokio::join!(pump, crate::files::copy_in(&destination, rx));
+        let entries = unpacked?;
+        pumped?;
+        Ok(Response::new(CopyInResponse { entries }))
     }
 }
 
