@@ -107,17 +107,18 @@ impl Passt {
         let args = arguments(spec, &socket)?;
         tracing::debug!(binary = %self.binary.display(), ?args, "starting passt");
 
-        let mut child = Command::new(&self.binary)
+        let mut command = Command::new(&self.binary);
+        command
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(File::create(&log_path)?))
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|source| NetworkError::Spawn {
-                program: self.binary.clone(),
-                source,
-            })?;
+            .kill_on_drop(true);
+        die_with_parent(&mut command);
+        let mut child = command.spawn().map_err(|source| NetworkError::Spawn {
+            program: self.binary.clone(),
+            source,
+        })?;
 
         let deadline = Instant::now() + STARTUP_TIMEOUT;
         loop {
@@ -198,6 +199,25 @@ fn arguments(spec: &NetworkSpec, socket: &Path) -> Result<Vec<OsString>, Network
     }
     Ok(args)
 }
+
+/// Makes passt die with the process that started it. See the same function
+/// in the Cloud Hypervisor driver for the thread caveat.
+#[cfg(target_os = "linux")]
+fn die_with_parent(command: &mut Command) {
+    // SAFETY: prctl(2) is async-signal-safe and touches no memory.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn die_with_parent(_command: &mut Command) {}
 
 async fn is_socket(path: &Path) -> bool {
     tokio::fs::metadata(path)
