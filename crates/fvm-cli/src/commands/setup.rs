@@ -1,9 +1,8 @@
 //! `fvm setup` and `fvm doctor`: install runtime assets, check the host.
 
 use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use fvm_assets::Fetched;
 use fvm_core::host::find_program;
@@ -18,8 +17,6 @@ use crate::output;
 
 /// Free space below which `doctor` warns.
 const LOW_SPACE: u64 = 5 * 1024 * 1024 * 1024;
-/// Oldest e2fsprogs whose `mke2fs -d` reads tarballs.
-const MIN_E2FSPROGS: (u32, u32, u32) = (1, 47, 1);
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -89,7 +86,6 @@ pub(crate) async fn doctor(json: bool) -> Result<ExitCode, CliError> {
         check_assets(&paths),
         check_passt(&paths),
         check_egress(),
-        check_mkfs(),
         check_space(&paths),
         check_daemon(&paths).await,
     ];
@@ -217,72 +213,6 @@ fn check_egress() -> Check {
     Check::new("filter", Status::Warn, "--net nat needs Linux")
 }
 
-fn check_mkfs() -> Check {
-    let Some(mke2fs) = find_program("mke2fs") else {
-        return Check::new("mkfs", Status::Fail, "mke2fs is not installed")
-            .fix("install e2fsprogs 1.47.1 or newer");
-    };
-    let output = Command::new(&mke2fs).arg("-V").output();
-    let banner = output
-        .map(|output| String::from_utf8_lossy(&output.stderr).into_owned())
-        .unwrap_or_default();
-    let version = banner.split_whitespace().nth(1).and_then(parse_version);
-    match version {
-        Some(version) if version >= MIN_E2FSPROGS => match probe_tar_support() {
-            Ok(()) => Check::new(
-                "mkfs",
-                Status::Ok,
-                format!(
-                    "e2fsprogs {}.{}.{} reads tarballs",
-                    version.0, version.1, version.2
-                ),
-            ),
-            Err(err) => Check::new(
-                "mkfs",
-                Status::Fail,
-                format!("mke2fs cannot read tarballs: {err}"),
-            )
-            .fix("install libarchive (Debian/Ubuntu: libarchive13t64)"),
-        },
-        Some(version) => Check::new(
-            "mkfs",
-            Status::Fail,
-            format!(
-                "e2fsprogs {}.{}.{} is too old",
-                version.0, version.1, version.2
-            ),
-        )
-        .fix("install e2fsprogs 1.47.1 or newer"),
-        None => Check::new("mkfs", Status::Warn, "cannot tell the e2fsprogs version"),
-    }
-}
-
-/// Builds a tiny disk from a one-file tarball: the only reliable way to know
-/// that mke2fs was built with libarchive.
-fn probe_tar_support() -> Result<(), String> {
-    let dir = std::env::temp_dir().join(format!("fvm-doctor-{}", std::process::id()));
-    let result = (|| {
-        std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-        let tar_path = dir.join("probe.tar");
-        let mut builder =
-            tar::Builder::new(std::fs::File::create(&tar_path).map_err(|err| err.to_string())?);
-        let mut header = tar::Header::new_gnu();
-        header.set_size(2);
-        header.set_mode(0o644);
-        builder
-            .append_data(&mut header, "probe", &b"ok"[..])
-            .map_err(|err| err.to_string())?;
-        builder
-            .into_inner()
-            .and_then(|mut file| file.flush())
-            .map_err(|err| err.to_string())?;
-        fvm_image::ext4::from_tar(&tar_path, &dir.join("probe.ext4"), 1)
-            .map_err(|err| err.to_string())
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    result
-}
-
 fn check_space(paths: &Paths) -> Check {
     let dir = paths.data_dir();
     let probe = if dir.exists() {
@@ -331,28 +261,4 @@ fn free_bytes(path: &Path) -> Option<u64> {
     }
     #[allow(clippy::useless_conversion)]
     Some(u64::from(stats.f_bavail) * u64::from(stats.f_frsize))
-}
-
-/// `1.47.2` → `(1, 47, 2)`.
-fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = text.split('.').map(|part| part.parse::<u32>().ok());
-    Some((
-        parts.next()??,
-        parts.next()??,
-        parts.next().flatten().unwrap_or(0),
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_e2fsprogs_versions() {
-        assert_eq!(parse_version("1.47.2"), Some((1, 47, 2)));
-        assert_eq!(parse_version("1.46"), Some((1, 46, 0)));
-        assert_eq!(parse_version("x"), None);
-        assert!((1, 47, 2) >= MIN_E2FSPROGS);
-        assert!((1, 46, 5) < MIN_E2FSPROGS);
-    }
 }

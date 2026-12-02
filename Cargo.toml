@@ -20,6 +20,7 @@ fvm-daemon = { path = "crates/fvm-daemon" }
 fvm-image = { path = "crates/fvm-image" }
 fvm-assets = { path = "crates/fvm-assets" }
 fvm-term = { path = "crates/fvm-term" }
+fvm-disk = { path = "crates/fvm-disk" }
 
 # Async and RPC
 tokio = "1.54"

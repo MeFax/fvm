@@ -3,20 +3,19 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use fvm_core::paths::Paths;
 use oci_client::Reference;
 use serde::{Deserialize, Serialize};
 
+use crate::ext4::DISK_EXTENSION;
 use crate::{ImageError, PullEvent};
 
 const INDEX: &str = "index.json";
 const INDEX_LOCK: &str = ".index.lock";
 const DISKS: &str = "disks";
 const BLOBS: &str = "blobs/sha256";
-const DISK_EXTENSION: &str = "ext4";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Index {
@@ -186,12 +185,9 @@ impl ImageStore {
     /// atomically, so concurrent pulls never lose each other's entries.
     fn update_index<T>(&self, change: impl FnOnce(&mut Index) -> T) -> Result<T, ImageError> {
         fs::create_dir_all(&self.dir)?;
+        // Released when `lock` is dropped.
         let lock = File::create(self.dir.join(INDEX_LOCK))?;
-        // SAFETY: flock(2) on a descriptor this function owns; released when
-        // `lock` is dropped.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
+        lock.lock()?;
         let mut index = self.read_index();
         let result = change(&mut index);
         let tmp = self.dir.join(format!("{INDEX}.tmp"));
@@ -243,11 +239,15 @@ mod tests {
         let home = std::env::temp_dir().join(format!("fvm-image-store-{}", std::process::id()));
         let store = ImageStore::new(&Paths::with_home(home.clone()));
         fs::create_dir_all(home.join("images")).expect("dir");
-        fs::write(home.join("images/devbox.ext4"), b"disk").expect("disk");
+        fs::write(
+            home.join(format!("images/devbox.{DISK_EXTENSION}")),
+            b"disk",
+        )
+        .expect("disk");
 
         assert_eq!(
             store.resolve("devbox"),
-            Some(home.join("images/devbox.ext4"))
+            Some(home.join(format!("images/devbox.{DISK_EXTENSION}")))
         );
         assert_eq!(store.resolve("../devbox"), None);
         assert_eq!(store.list().len(), 1);

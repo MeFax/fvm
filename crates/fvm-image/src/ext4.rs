@@ -1,69 +1,110 @@
-//! ext4 disks: from a tar archive (image roots) or empty (writable layers).
+//! VM disks: an image's root file system from its flattened archive, and
+//! empty writable layers.
 //!
-//! `mke2fs -d <tarball>` (e2fsprogs 1.47.1+, with libarchive) keeps owners,
-//! modes and device nodes without root privileges, which unpacking into a
-//! directory as a normal user cannot.
+//! [`fvm_disk`] writes the ext4 file system itself, so no host tool is
+//! needed and owners, modes and device nodes survive without root. Disks are
+//! raw images on Linux (Cloud Hypervisor) and dynamic VHDs on Windows
+//! (Hyper-V attaches nothing else).
 
+use std::fs::File;
+use std::io::BufReader;
 use std::path::Path;
-use std::process::Command;
+
+use fvm_disk::Sink;
+use fvm_disk::ext4::{self, ArchiveSize, Options};
 
 use crate::ImageError;
 
-const MIB: u64 = 1024 * 1024;
+/// File extension of disks on this host.
+pub const DISK_EXTENSION: &str = if cfg!(windows) { "vhd" } else { "ext4" };
 
-/// Builds a journal-less ext4 image holding the archive's files. The image is
-/// attached read-only, so a journal would only cost space.
+/// Label of image root file systems.
+const ROOT_LABEL: &str = "fvm-root";
+/// Label of writable layers.
+const RW_LABEL: &str = "fvm-rw";
+
+/// Builds a journal-less ext4 disk holding the archive's files, as small as
+/// it can be. The disk is attached read-only, so a journal would only cost
+/// space.
 pub fn from_tar(tar: &Path, dest: &Path, entries: u64) -> Result<(), ImageError> {
-    let content = std::fs::metadata(tar)?.len();
-    // Room for metadata and block slack; images with many small files need
-    // more inodes than the default ratio gives.
-    let size_mib = content / MIB * 13 / 10 + 64;
-    let inodes = entries * 2 + 4096;
-    mkfs(&[
-        "-O".as_ref(),
-        "^has_journal".as_ref(),
-        "-N".as_ref(),
-        inodes.to_string().as_ref(),
-        "-L".as_ref(),
-        "fvm-root".as_ref(),
-        "-d".as_ref(),
-        tar.as_os_str(),
-        dest.as_os_str(),
-        format!("{size_mib}M").as_ref(),
-    ])
+    let size = ArchiveSize {
+        bytes: std::fs::metadata(tar)?.len(),
+        entries,
+    };
+    let options = Options::new(ROOT_LABEL);
+    // A file system never needs more than twice its archive plus metadata.
+    let max = size.bytes * 2 + (256 << 20);
+    write(dest, max, |sink| {
+        ext4::from_tar(BufReader::new(File::open(tar)?), size, sink, &options)
+    })
 }
 
-/// Creates a sparse, empty ext4 disk of `bytes` for a VM's writable layer.
+/// Creates an empty ext4 disk of `bytes`, with a journal, for a VM's
+/// writable layer. Unwritten space costs nothing on the host.
 pub fn blank(dest: &Path, bytes: u64) -> Result<(), ImageError> {
-    std::fs::File::create(dest)?.set_len(bytes)?;
-    let result = mkfs(&[
-        "-L".as_ref(),
-        "fvm-rw".as_ref(),
-        "-E".as_ref(),
-        "lazy_itable_init=1,lazy_journal_init=1".as_ref(),
-        dest.as_os_str(),
-    ]);
+    let options = Options::new(RW_LABEL);
+    write(dest, bytes, |sink| ext4::blank(bytes, sink, &options))
+}
+
+/// The disk format of this host.
+#[cfg(windows)]
+type HostDisk = fvm_disk::vhd::DynamicVhd;
+#[cfg(not(windows))]
+type HostDisk = fvm_disk::RawFile;
+
+#[cfg(windows)]
+fn open(dest: &Path, max: u64) -> std::io::Result<HostDisk> {
+    HostDisk::create(dest, max.min(fvm_disk::vhd::MAX_SIZE))
+}
+
+#[cfg(not(windows))]
+fn open(dest: &Path, _max: u64) -> std::io::Result<HostDisk> {
+    HostDisk::create(dest)
+}
+
+/// Builds a disk at `dest` (at most `max` bytes); removes it on failure.
+fn write(
+    dest: &Path,
+    max: u64,
+    build: impl FnOnce(&mut HostDisk) -> std::io::Result<ext4::Report>,
+) -> Result<(), ImageError> {
+    let result = (|| {
+        let mut disk = open(dest, max)?;
+        let report = build(&mut disk)?;
+        disk.finish(report.bytes)
+    })();
     if result.is_err() {
         let _ = std::fs::remove_file(dest);
     }
-    result
+    result.map_err(|err| ImageError::Tool(format!("cannot write {}: {err}", dest.display())))
 }
 
-fn mkfs(args: &[&std::ffi::OsStr]) -> Result<(), ImageError> {
-    let tool = fvm_core::host::find_program("mkfs.ext4").ok_or_else(|| {
-        ImageError::Tool("mkfs.ext4 is not installed (package e2fsprogs)".to_owned())
-    })?;
-    let output = Command::new(&tool)
-        .args(["-q", "-F"])
-        .args(args)
-        .output()
-        .map_err(|err| ImageError::Tool(format!("cannot run {}: {err}", tool.display())))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(ImageError::Tool(format!(
-            "mkfs.ext4 failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_root_and_blank_disks() {
+        let dir = std::env::temp_dir().join(format!("fvm-image-ext4-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let tar_path = dir.join("root.tar");
+        let mut builder = tar::Builder::new(File::create(&tar_path).expect("tar"));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(2);
+        header.set_mode(0o644);
+        builder
+            .append_data(&mut header, "etc/probe", &b"ok"[..])
+            .expect("append");
+        builder.into_inner().expect("finish");
+
+        let root = dir.join(format!("root.{DISK_EXTENSION}"));
+        from_tar(&tar_path, &root, 1).expect("root disk");
+        assert!(std::fs::metadata(&root).expect("root").len() > 0);
+        let rw = dir.join(format!("rw.{DISK_EXTENSION}"));
+        blank(&rw, 64 << 20).expect("blank disk");
+        assert!(std::fs::metadata(&rw).expect("rw").len() > 0);
+        assert!(blank(&dir.join("tiny"), 1 << 20).is_err());
+        assert!(!dir.join("tiny").exists(), "failed disks are removed");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

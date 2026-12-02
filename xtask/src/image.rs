@@ -1,7 +1,7 @@
 //! Development images: a root file system tarball turned into an ext4 disk.
 //!
-//! Stand-in for the OCI image store of phase 1. `mke2fs -d <tarball>` keeps
-//! file ownership without root privileges.
+//! Built through the same flatten and format steps as pulled images, which
+//! keep file ownership without root privileges.
 
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -73,7 +73,11 @@ pub(crate) fn build(paths: &Paths, recipe: Recipe) -> Result<()> {
         }
     };
 
-    let dest = paths.image_disk(recipe.name());
+    let dest = paths.images().join(format!(
+        "{}.{}",
+        recipe.name(),
+        fvm_image::ext4::DISK_EXTENSION
+    ));
     make_ext4(&tarball, &dest)?;
     // Keep the downloaded Alpine tarball as a cache; the Ubuntu one is
     // rebuilt on every run anyway.

@@ -1,0 +1,15 @@
+[package]
+name = "fvm-disk"
+description = "VM disks without host tools: ext4 written from tar archives, raw or VHD"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tar.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

@@ -79,7 +79,7 @@ pub(crate) async fn pull(
 
     let disks = store.disks_dir();
     tokio::fs::create_dir_all(&disks).await?;
-    let disk_name = format!("{digest_hex}.ext4");
+    let disk_name = format!("{digest_hex}.{}", ext4::DISK_EXTENSION);
     let disk = disks.join(&disk_name);
     if disk.is_file() {
         progress(PullEvent::AlreadyBuilt);

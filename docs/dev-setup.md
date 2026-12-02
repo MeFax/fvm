@@ -17,7 +17,7 @@ useradd -m -s /bin/bash -G sudo,kvm <you>
 printf '\n[user]\ndefault=<you>\n' >> /etc/wsl.conf
 apt-get update
 apt-get install -y build-essential pkg-config protobuf-compiler musl-tools \
-  e2fsprogs libarchive13t64 mmdebstrap uidmap passt curl git
+  mmdebstrap uidmap passt curl git
 ```
 
 Check that `/dev/kvm` exists and belongs to the `kvm` group. The

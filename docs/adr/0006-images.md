@@ -1,6 +1,6 @@
 # 0006: Images from OCI registries
 
-- Status: accepted
+- Status: accepted; the `mke2fs -d` step is superseded by ADR 0010
 - Date: 2026-12-02
 
 ## Context

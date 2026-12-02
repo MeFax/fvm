@@ -876,6 +876,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fvm-disk"
+version = "0.0.1"
+dependencies = [
+ "tar",
+ "uuid",
+]
+
+[[package]]
 name = "fvm-driver-chv"
 version = "0.0.1"
 dependencies = [
@@ -907,8 +915,8 @@ version = "0.0.1"
 dependencies = [
  "flate2",
  "fvm-core",
+ "fvm-disk",
  "hex",
- "libc",
  "oci-client",
  "serde",
  "serde_json",
