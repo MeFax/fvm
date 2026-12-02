@@ -1,34 +1,65 @@
-//! [`Driver`] and [`Machine`] on top of [`crate::system`].
+//! [`Driver`] and [`Machine`] for the user's daemon: each VM is one `Run`
+//! call to the [broker](crate::broker), which holds the VM for as long as the
+//! call lasts.
 
-use std::fs::{self, File};
-use std::io;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fvm_core::agent::VSOCK_PORT;
-use fvm_core::brand;
-use fvm_core::driver::{
-    AgentEndpoint, DiskFormat, Driver, DriverError, LaunchSpec, Machine, MachineExit,
-};
+use fvm_core::driver::{AgentEndpoint, Driver, DriverError, LaunchSpec, Machine, MachineExit};
+use fvm_proto::broker::v1::broker_client::BrokerClient;
+use fvm_proto::broker::v1::run_event::Event;
+use fvm_proto::broker::v1::run_input::Input;
+use fvm_proto::broker::v1::{Disk, HelloRequest, RunInput, Stop, VmConfig};
+use hyper_util::rt::TokioIo;
+use tokio::sync::{mpsc, watch};
+use tonic::transport::{Channel, Endpoint, Uri};
+use tower::service_fn;
 
-use crate::hvsock;
-use crate::schema::{self, DiskConfig, VmConfig};
-use crate::system::{self, System};
+use crate::broker::{API_VERSION, PIPE};
 
-/// Same guest parameters as under Cloud Hypervisor: COM1 is ttyS0, and a
-/// panic reboots, which `StopOnReset` turns into a stop.
-const KERNEL_PARAMS: &[&str] = &["console=ttyS0", "quiet", "panic=-1"];
 const CONSOLE_LOG: &str = "console.log";
-/// How often `wait` asks HCS whether the VM still runs.
-const POLL: Duration = Duration::from_millis(250);
-/// How long the console pipe may take to appear after start.
-const CONSOLE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Boots VMs through the Host Compute Service.
+/// Boots VMs through the broker service.
 #[derive(Debug, Default)]
 pub struct HcsDriver;
+
+impl HcsDriver {
+    /// Whether the broker answers, and with which version; for `doctor`.
+    pub async fn probe() -> Result<String, DriverError> {
+        let mut client = connect().await?;
+        let hello = client
+            .hello(HelloRequest {
+                api_version: API_VERSION,
+            })
+            .await
+            .map_err(|status| DriverError::Io(std::io::Error::other(status.message().to_owned())))?
+            .into_inner();
+        if hello.api_version != API_VERSION {
+            return Err(DriverError::InvalidSpec(format!(
+                "the fvm service speaks API v{}, this fvm v{API_VERSION}; reinstall the service",
+                hello.api_version
+            )));
+        }
+        Ok(hello.version)
+    }
+}
+
+async fn connect() -> Result<BrokerClient<Channel>, DriverError> {
+    let channel = Endpoint::from_static("http://broker")
+        .connect_with_connector(service_fn(|_: Uri| async {
+            fvm_windows::pipe::connect(PIPE).await.map(TokioIo::new)
+        }))
+        .await
+        .map_err(|_| {
+            DriverError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "the fvm service is not running; install it from an elevated terminal with `fvm service install`",
+            ))
+        })?;
+    Ok(BrokerClient::new(channel))
+}
 
 #[async_trait]
 impl Driver for HcsDriver {
@@ -37,115 +68,99 @@ impl Driver for HcsDriver {
     }
 
     async fn launch(&self, spec: LaunchSpec) -> Result<Box<dyn Machine>, DriverError> {
-        let machine = tokio::task::spawn_blocking(move || boot(&spec))
+        std::fs::create_dir_all(&spec.log_dir)?;
+        std::fs::create_dir_all(&spec.state_dir)?;
+        let config = VmConfig {
+            id: spec.id.to_string(),
+            cpus: spec.cpus,
+            memory_mib: spec.memory.bytes().div_ceil(1 << 20),
+            kernel: text(&spec.kernel)?,
+            initrd: text(&spec.initramfs)?,
+            cmdline: spec.cmdline.params().collect::<Vec<_>>().join(" "),
+            disks: spec
+                .disks
+                .iter()
+                .map(|disk| {
+                    Ok(Disk {
+                        path: text(&disk.path)?,
+                        read_only: disk.read_only,
+                    })
+                })
+                .collect::<Result<_, DriverError>>()?,
+        };
+
+        let mut client = connect().await?;
+        let (inputs, input_rx) = mpsc::channel(4);
+        inputs
+            .send(RunInput {
+                input: Some(Input::Config(config)),
+            })
             .await
-            .map_err(|err| DriverError::Io(io::Error::other(err)))??;
-        Ok(Box::new(machine))
-    }
-}
+            .map_err(|_| DriverError::Io(std::io::Error::other("broker input closed")))?;
+        let mut events = client
+            .run(tokio_stream::wrappers::ReceiverStream::new(input_rx))
+            .await
+            .map_err(|status| DriverError::InvalidSpec(status.message().to_owned()))?
+            .into_inner();
 
-fn boot(spec: &LaunchSpec) -> Result<HcsMachine, DriverError> {
-    if spec.network.is_some() {
-        return Err(DriverError::InvalidSpec(
-            "networking is not available on Windows yet; use --net none".into(),
-        ));
-    }
-    let disks = spec
-        .disks
-        .iter()
-        .map(|disk| {
-            let is_vhd = disk.path.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("vhd") || ext.eq_ignore_ascii_case("vhdx")
-            });
-            match disk.format {
-                // A fixed VHD is the raw image plus a footer (see `vhd`).
-                DiskFormat::Raw if is_vhd => Ok(DiskConfig {
-                    path: text(&disk.path)?,
-                    read_only: disk.read_only,
-                }),
-                _ => Err(DriverError::InvalidSpec(format!(
-                    "HCS attaches VHD files only: {}",
-                    disk.path.display()
-                ))),
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    fs::create_dir_all(&spec.state_dir)?;
-    fs::create_dir_all(&spec.log_dir)?;
-
-    let id = spec.id.to_string();
-    let console_pipe = format!(r"\\.\pipe\{}-{id}-console", brand::NAME);
-    let mut cmdline = KERNEL_PARAMS.join(" ");
-    for param in spec.cmdline.params() {
-        cmdline.push(' ');
-        cmdline.push_str(param);
-    }
-    let config = VmConfig {
-        owner: brand::NAME.to_owned(),
-        cpus: spec.cpus,
-        memory_mib: spec.memory.bytes().div_ceil(1 << 20),
-        kernel: text(&spec.kernel)?,
-        initrd: text(&spec.initramfs)?,
-        cmdline,
-        disks,
-        console_pipe: console_pipe.clone(),
-        hvsock_sddl: schema::hvsock_sddl(&system::current_user_sid()?),
-    };
-    // The VM's worker process runs as a virtual account that must be
-    // granted every file it opens.
-    for path in [&config.kernel, &config.initrd]
-        .into_iter()
-        .chain(config.disks.iter().map(|disk| &disk.path))
-    {
-        system::grant_vm_access(&id, path)?;
-    }
-
-    let system = Arc::new(System::create(&id, &schema::document(&config))?);
-    system.start()?;
-    let console_log = spec.log_dir.join(CONSOLE_LOG);
-    record_console(console_pipe, console_log.clone());
-    let vm_id = property(&system.properties("{}")?, "RuntimeId").ok_or_else(|| {
-        DriverError::Io(io::Error::other("HCS reported no runtime id for the VM"))
-    })?;
-    Ok(HcsMachine {
-        system,
-        endpoint: AgentEndpoint::HvSocket {
-            vm_id,
-            service_id: hvsock::service_id(VSOCK_PORT),
-        },
-        console_log,
-    })
-}
-
-/// Copies COM1 into `log` on a thread, until the VM closes the pipe.
-fn record_console(pipe: String, log: PathBuf) {
-    std::thread::spawn(move || {
-        let deadline = Instant::now() + CONSOLE_TIMEOUT;
-        let mut source = loop {
-            match File::open(&pipe) {
-                Ok(file) => break file,
-                Err(_) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20))
+        let console_log = spec.log_dir.join(CONSOLE_LOG);
+        let mut console = std::fs::File::create(&console_log)?;
+        let runtime_id = loop {
+            match events.message().await {
+                Ok(Some(event)) => match event.event {
+                    Some(Event::Started(started)) => break started.runtime_id,
+                    Some(Event::Console(bytes)) => {
+                        let _ = console.write_all(&bytes);
+                    }
+                    Some(Event::Exited(exited)) => {
+                        return Err(DriverError::Io(std::io::Error::other(exited.reason)));
+                    }
+                    None => {}
+                },
+                Ok(None) => {
+                    return Err(DriverError::Io(std::io::Error::other(
+                        "the fvm service ended the VM before it started",
+                    )));
                 }
-                Err(err) => {
-                    tracing::warn!(%pipe, %err, "cannot open the VM console");
-                    return;
+                Err(status) => {
+                    return Err(DriverError::Io(std::io::Error::other(
+                        status.message().to_owned(),
+                    )));
                 }
             }
         };
-        match File::create(&log) {
-            Ok(mut sink) => {
-                let _ = io::copy(&mut source, &mut sink);
-            }
-            Err(err) => tracing::warn!(log = %log.display(), %err, "cannot write the console log"),
-        }
-    });
-}
 
-/// A string field of a properties document.
-fn property(document: &str, name: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(document).ok()?;
-    value[name].as_str().map(str::to_owned)
+        let (exit_tx, exit_rx) = watch::channel(None);
+        tokio::spawn(async move {
+            let mut reason = String::from("the connection to the fvm service broke");
+            while let Ok(Some(event)) = events.message().await {
+                match event.event {
+                    Some(Event::Console(bytes)) => {
+                        let _ = console.write_all(&bytes);
+                    }
+                    Some(Event::Exited(exited)) => {
+                        reason = exited.reason;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if !reason.is_empty() {
+                tracing::warn!(%reason, "VM ended");
+            }
+            let _ = exit_tx.send(Some(reason.is_empty()));
+        });
+
+        Ok(Box::new(HcsMachine {
+            endpoint: AgentEndpoint::HvSocket {
+                vm_id: runtime_id,
+                port: VSOCK_PORT,
+            },
+            console_log,
+            inputs,
+            exit: exit_rx,
+        }))
+    }
 }
 
 fn text(path: &Path) -> Result<String, DriverError> {
@@ -154,12 +169,15 @@ fn text(path: &Path) -> Result<String, DriverError> {
         .ok_or_else(|| DriverError::InvalidSpec(format!("path is not Unicode: {}", path.display())))
 }
 
-/// A VM running under HCS.
+/// A VM held by the broker.
 #[derive(Debug)]
 struct HcsMachine {
-    system: Arc<System>,
     endpoint: AgentEndpoint,
     console_log: PathBuf,
+    /// Keeps the `Run` call open; dropping it stops the VM.
+    inputs: mpsc::Sender<RunInput>,
+    /// `Some(clean)` once the VM is gone.
+    exit: watch::Receiver<Option<bool>>,
 }
 
 #[async_trait]
@@ -177,25 +195,24 @@ impl Machine for HcsMachine {
     }
 
     async fn wait(&mut self) -> Result<MachineExit, DriverError> {
-        loop {
-            let system = Arc::clone(&self.system);
-            let document = tokio::task::spawn_blocking(move || system.properties("{}"))
-                .await
-                .map_err(|err| DriverError::Io(io::Error::other(err)))?;
-            match document {
-                Ok(document) if property(&document, "State").as_deref() != Some("Stopped") => {}
-                // Stopped, or gone: either way it no longer runs.
-                Ok(_) => return Ok(MachineExit { code: Some(0) }),
-                Err(_) => return Ok(MachineExit { code: None }),
-            }
-            tokio::time::sleep(POLL).await;
-        }
+        let clean = self
+            .exit
+            .wait_for(Option::is_some)
+            .await
+            .map(|exit| exit.unwrap_or(false))
+            .unwrap_or(false);
+        Ok(MachineExit {
+            code: Some(if clean { 0 } else { 1 }),
+        })
     }
 
     async fn kill(&mut self) -> Result<MachineExit, DriverError> {
-        let system = Arc::clone(&self.system);
-        // Fails when the VM has already stopped, which is the goal anyway.
-        let _ = tokio::task::spawn_blocking(move || system.terminate()).await;
+        let _ = self
+            .inputs
+            .send(RunInput {
+                input: Some(Input::Stop(Stop {})),
+            })
+            .await;
         self.wait().await
     }
 }

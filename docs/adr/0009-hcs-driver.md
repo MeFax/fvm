@@ -1,6 +1,6 @@
 # 0009: Windows driver on the Host Compute Service
 
-- Status: experimental (compiles, never booted)
+- Status: superseded by ADR 0011
 - Date: 2026-12-02
 
 ## Context

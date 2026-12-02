@@ -1,0 +1,74 @@
+syntax = "proto3";
+
+package fvm.broker.v1;
+
+// The privileged half of fvm on Windows. Host Compute Service calls need an
+// administrator, so a service running as SYSTEM makes them for every user;
+// it does nothing else. Every file it hands to a VM must be one the caller
+// can open themselves, and the VM's Hyper-V sockets admit only the caller.
+service Broker {
+  rpc Hello(HelloRequest) returns (HelloReply);
+
+  // Boots a VM and keeps it running while the call lasts. The first input
+  // is the configuration; a `Stop` input, or the caller going away,
+  // terminates the VM. Events report the start, console output and the end.
+  rpc Run(stream RunInput) returns (stream RunEvent);
+}
+
+message HelloRequest {
+  uint32 api_version = 1;
+}
+
+message HelloReply {
+  uint32 api_version = 1;
+  // Version of the fvm build serving the broker.
+  string version = 2;
+}
+
+message VmConfig {
+  // fvm's id for the VM; also names the compute system.
+  string id = 1;
+  uint32 cpus = 2;
+  uint64 memory_mib = 3;
+  // Uncompressed guest kernel (vmlinux) and the agent initramfs.
+  string kernel = 4;
+  string initrd = 5;
+  // Kernel command line; the broker adds the console settings.
+  string cmdline = 6;
+  // SCSI disks, in the order the guest sees them: sda, sdb, ...
+  repeated Disk disks = 7;
+}
+
+message Disk {
+  // A .vhd or .vhdx file.
+  string path = 1;
+  bool read_only = 2;
+}
+
+message Stop {}
+
+message RunInput {
+  oneof input {
+    VmConfig config = 1;
+    Stop stop = 2;
+  }
+}
+
+message Started {
+  // Runtime id of the VM: the address of its Hyper-V sockets.
+  string runtime_id = 1;
+}
+
+message Exited {
+  // Why the VM is gone; empty when the guest powered off.
+  string reason = 1;
+}
+
+message RunEvent {
+  oneof event {
+    Started started = 1;
+    // Output of the guest's serial console (COM1).
+    bytes console = 2;
+    Exited exited = 3;
+  }
+}

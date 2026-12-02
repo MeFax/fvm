@@ -19,6 +19,8 @@ pub(crate) struct BootParams {
     pub(crate) rw: Option<String>,
     /// Network addressing; `None` when the VM has no network.
     pub(crate) network: Option<Ipv4Config>,
+    /// The VM has no network device: bridge a TAP device over vsock.
+    pub(crate) net_over_vsock: bool,
 }
 
 impl BootParams {
@@ -29,6 +31,7 @@ impl BootParams {
             hostname: None,
             rw: None,
             network: None,
+            net_over_vsock: false,
         };
         let (mut cidr, mut gateway, mut dns) = (None, None, None);
         for (name, value) in cmdline::parse(cmdline) {
@@ -40,6 +43,7 @@ impl BootParams {
                 key::IP => cidr = net::parse_cidr(value),
                 key::GATEWAY => gateway = value.parse::<Ipv4Addr>().ok(),
                 key::DNS => dns = value.parse::<Ipv4Addr>().ok(),
+                key::NET => params.net_over_vsock = value == "vsock",
                 _ => {}
             }
         }

@@ -24,6 +24,9 @@ fn main() -> ExitCode {
         Command::External(args) => {
             return plugin::run(args, cli.json, cli.verbose).unwrap_or_else(report);
         }
+        // The broker runs its own runtime, possibly under the service manager.
+        #[cfg(windows)]
+        Command::Broker(args) => return commands::broker(args),
         command => command,
     };
     // The daemon logs its lifecycle by default; commands stay quiet.

@@ -21,6 +21,8 @@ fvm-image = { path = "crates/fvm-image" }
 fvm-assets = { path = "crates/fvm-assets" }
 fvm-term = { path = "crates/fvm-term" }
 fvm-disk = { path = "crates/fvm-disk" }
+fvm-windows = { path = "crates/fvm-windows" }
+fvm-driver-hcs = { path = "crates/fvm-driver-hcs" }
 
 # Async and RPC
 tokio = "1.54"
@@ -29,6 +31,7 @@ tokio-vsock = "0.7.3"
 tonic = "0.14.9"
 tonic-prost = "0.14.9"
 tonic-prost-build = "0.14.9"
+protoc-bin-vendored = "3.3.0"
 prost = "0.14.6"
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 tower = "0.5.3"
@@ -41,6 +44,7 @@ libc = "0.2"
 crossterm = "0.29.0"
 directories = "6.0.0"
 windows-sys = "0.61.2"
+windows-service = "0.8.1"
 
 # CLI, errors, logging
 clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }

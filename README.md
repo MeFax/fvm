@@ -36,7 +36,8 @@ curl -fsSL https://raw.githubusercontent.com/MeFax/fvm/main/scripts/install.sh |
 One static binary for x86_64 Linux, installed to `~/.local/bin`, followed by
 `fvm setup` (VMM and kernel download) and `fvm doctor` (host checks with fixes).
 Needs `/dev/kvm`, and passt for networking.
-On Windows, `install.ps1` installs into WSL2 until native support ships.
+On Windows 11, `install.ps1` installs `fvm.exe` and the fvm service, which
+boots VMs through Hyper-V (the Virtual Machine Platform feature WSL2 uses).
 
 ## How it works
 

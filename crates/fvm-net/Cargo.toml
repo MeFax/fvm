@@ -10,8 +10,11 @@ publish.workspace = true
 [dependencies]
 fvm-core.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["process", "time", "fs"] }
+tokio = { workspace = true, features = ["process", "time", "fs", "rt"] }
 tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+fvm-windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

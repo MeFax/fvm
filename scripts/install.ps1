@@ -1,34 +1,95 @@
-# Installs fvm on Windows.
+# Installs fvm on Windows 11.
 #
 #   irm https://raw.githubusercontent.com/MeFax/fvm/main/scripts/install.ps1 | iex
 #
-# Native Windows support (Hyper-V through HCS) is in development. Until it
-# ships, fvm runs inside WSL2, which already gives it KVM through nested
-# virtualization on Windows 11. This script installs it there.
+# fvm boots VMs through the Host Compute Service, the hypervisor platform
+# WSL2 uses, so it needs the Virtual Machine Platform feature (present
+# wherever WSL2 works). HCS answers only administrators: the installer asks
+# for administrator rights once, to install the fvm service, which then boots
+# VMs for every user. fvm itself runs unprivileged.
+#
+# Environment:
+#   FVM_VERSION      version to install, e.g. 0.1.0 (default: latest release)
+#   FVM_INSTALL_DIR  directory for fvm.exe (default: %LOCALAPPDATA%\Programs\fvm)
+#   FVM_BINARY       install this local file instead of downloading
+#   FVM_NO_SERVICE=1 do not install the service
+#   FVM_NO_SETUP=1   do not run `fvm setup` afterwards
+#
+# Everything runs inside one script block, invoked on the last line, so a
+# download cut short never executes half a script.
 
-$ErrorActionPreference = 'Stop'
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    $Repo = 'MeFax/fvm'
 
-$InstallScript = 'https://raw.githubusercontent.com/MeFax/fvm/main/scripts/install.sh'
+    function Say([string] $Message) { Write-Host "fvm-install: $Message" }
+    # `throw`, not `exit`: under `irm | iex`, exit would close the caller's
+    # PowerShell.
+    function Fail([string] $Message) { throw "fvm-install: $Message" }
 
-function Fail([string] $Message) {
-    Write-Host "fvm-install: $Message" -ForegroundColor Red
-    exit 1
+    if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+        Fail 'fvm needs 64-bit Windows on x86_64.'
+    }
+    if ([Environment]::OSVersion.Version.Build -lt 22000) {
+        Fail 'fvm needs Windows 11.'
+    }
+
+    $dir = if ($env:FVM_INSTALL_DIR) { $env:FVM_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\fvm' }
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $exe = Join-Path $dir 'fvm.exe'
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "fvm-install-$PID"
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+
+    try {
+        if ($env:FVM_BINARY) {
+            Copy-Item $env:FVM_BINARY $exe -Force
+        } else {
+            $version = $env:FVM_VERSION
+            if (-not $version) {
+                $latest = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest"
+                $version = $latest.tag_name
+            }
+            $version = $version.TrimStart('v')
+            $name = "fvm-$version-x86_64-windows.exe"
+            $base = "https://github.com/$Repo/releases/download/v$version"
+            Say "downloading fvm $version"
+            Invoke-WebRequest "$base/$name" -OutFile (Join-Path $tmp $name)
+            Invoke-WebRequest "$base/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS')
+            $expected = (Get-Content (Join-Path $tmp 'SHA256SUMS') |
+                Where-Object { $_ -match "\s$([regex]::Escape($name))$" } |
+                ForEach-Object { ($_ -split '\s+')[0] }) | Select-Object -First 1
+            $actual = (Get-FileHash (Join-Path $tmp $name) -Algorithm SHA256).Hash
+            if (-not $expected -or $actual -ne $expected.ToUpperInvariant()) {
+                Fail "checksum mismatch for $name"
+            }
+            Move-Item (Join-Path $tmp $name) $exe -Force
+        }
+    } finally {
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    }
+    Say "installed $exe"
+
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not (($userPath -split ';') -contains $dir)) {
+        [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ";$dir").TrimStart(';'), 'User')
+        $env:Path = "$env:Path;$dir"
+        Say "added $dir to your PATH (new terminals pick it up)"
+    }
+
+    if (-not (Test-Path (Join-Path $env:SystemRoot 'System32\vmcompute.exe'))) {
+        Say 'the Virtual Machine Platform feature is off. Turn it on from an elevated terminal:'
+        Say '  wsl --install --no-distribution'
+        Say 'then restart Windows and run `fvm service install` and `fvm setup`.'
+        return
+    }
+
+    if ($env:FVM_NO_SERVICE -ne '1') {
+        Say 'installing the fvm service (Windows asks for administrator rights)'
+        & $exe service install
+        if ($LASTEXITCODE -ne 0) { Fail 'the service was not installed; run `fvm service install` to retry' }
+    }
+    if ($env:FVM_NO_SETUP -ne '1') {
+        & $exe setup
+    }
 }
-
-if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
-    Fail 'WSL is not installed. Install it with `wsl --install`, restart, and run this again.'
-}
-
-# `wsl -l -q` prints UTF-16; ask for UTF-8 so the names compare cleanly.
-$env:WSL_UTF8 = '1'
-$distros = @(wsl.exe -l -q | Where-Object { $_ -and $_ -notmatch '^docker-desktop' })
-if ($distros.Count -eq 0) {
-    Fail 'No WSL distribution found. Install one with `wsl --install -d Ubuntu`, then run this again.'
-}
-
-Write-Host "fvm-install: installing into WSL ($($distros[0]))"
-wsl.exe -d $distros[0] -- sh -c "curl -fsSL '$InstallScript' | sh"
-if ($LASTEXITCODE -ne 0) {
-    Fail "the installer inside WSL failed (exit code $LASTEXITCODE)"
-}
-Write-Host "fvm-install: done. Open WSL (wsl -d $($distros[0])) and run: fvm run alpine"

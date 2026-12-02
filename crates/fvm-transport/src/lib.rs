@@ -10,8 +10,9 @@ use std::io;
 use thiserror::Error;
 
 pub mod blocking;
-#[cfg(unix)]
 pub mod host;
+#[cfg(windows)]
+pub mod hvsock;
 
 #[cfg(target_os = "linux")]
 pub mod guest;

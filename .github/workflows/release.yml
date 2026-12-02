@@ -8,7 +8,8 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  # Static fvm for x86_64 Linux, the agent initramfs embedded.
+  linux:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -20,19 +21,55 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # Static fvm with the agent initramfs embedded.
       - name: Build
         run: cargo xtask dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: |
+            target/dist/fvm-*
+            target/dist/SHA256SUMS-*
+
+  # fvm.exe for x86_64 Windows; the Linux agent is linked with rust-lld.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo xtask dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: |
+            target/dist/fvm-*
+            target/dist/SHA256SUMS-*
+
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          dist="target/dist"
+          cat dist/SHA256SUMS-* > dist/SHA256SUMS
           gh release create "$GITHUB_REF_NAME" \
-            "$dist/fvm-$version-x86_64-linux" \
-            "$dist/SHA256SUMS" \
+            "dist/fvm-$version-x86_64-linux" \
+            "dist/fvm-$version-x86_64-windows.exe" \
+            dist/SHA256SUMS \
             scripts/install.sh \
             scripts/install.ps1 \
             --title "fvm $version" \

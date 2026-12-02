@@ -1,7 +1,6 @@
 //! Connections to the daemon (started on demand) and to VM agents.
 
 use std::fs::OpenOptions;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -13,7 +12,6 @@ use fvm_proto::agent::v1::agent_client::AgentClient;
 use fvm_proto::daemon::v1::daemon_client::DaemonClient;
 use fvm_proto::daemon::v1::{HelloRequest, ShutdownRequest, Vm};
 use hyper_util::rt::TokioIo;
-use tokio::net::UnixStream;
 use tokio::time::{Instant, sleep};
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
@@ -46,7 +44,7 @@ pub(crate) async fn daemon(paths: &Paths) -> Result<Daemon, CliError> {
 
 /// Connects only to an already running daemon.
 pub(crate) async fn running_daemon(paths: &Paths) -> Option<Daemon> {
-    connect(paths.daemon_socket()).await.ok()
+    connect(paths).await.ok()
 }
 
 /// Asks the daemon to stop and waits until it is gone.
@@ -57,7 +55,7 @@ pub(crate) async fn stop_daemon(mut client: Daemon, paths: &Paths) -> Result<(),
         .map_err(CliError::daemon("shut down"))?;
     drop(client);
     let deadline = Instant::now() + DAEMON_STOP_TIMEOUT;
-    while connect(paths.daemon_socket()).await.is_ok() {
+    while connect(paths).await.is_ok() {
         if Instant::now() > deadline {
             return Err(CliError::DaemonUnavailable {
                 log: paths.daemon_log(),
@@ -70,14 +68,13 @@ pub(crate) async fn stop_daemon(mut client: Daemon, paths: &Paths) -> Result<(),
 
 /// Returns the client and whether the daemon runs another build while idle.
 async fn connect_or_spawn(paths: &Paths) -> Result<(Daemon, bool), CliError> {
-    let socket = paths.daemon_socket();
-    let mut client = match connect(socket.clone()).await {
+    let mut client = match connect(paths).await {
         Ok(client) => client,
         Err(_) => {
             spawn_daemon(paths)?;
             let deadline = Instant::now() + DAEMON_START_TIMEOUT;
             loop {
-                match connect(socket.clone()).await {
+                match connect(paths).await {
                     Ok(client) => break client,
                     Err(_) if Instant::now() < deadline => sleep(POLL).await,
                     Err(_) => {
@@ -112,11 +109,21 @@ async fn connect_or_spawn(paths: &Paths) -> Result<(Daemon, bool), CliError> {
     Ok((client, other_build && hello.running_vms == 0))
 }
 
-async fn connect(socket: PathBuf) -> Result<Daemon, tonic::transport::Error> {
+async fn connect(paths: &Paths) -> Result<Daemon, tonic::transport::Error> {
+    #[cfg(unix)]
+    let address = paths.daemon_socket();
+    #[cfg(windows)]
+    let address = paths.daemon_pipe();
     let channel = Endpoint::from_static("http://fvmd")
         .connect_with_connector(service_fn(move |_: Uri| {
-            let socket = socket.clone();
-            async move { UnixStream::connect(socket).await.map(TokioIo::new) }
+            let address = address.clone();
+            async move {
+                #[cfg(unix)]
+                let stream = tokio::net::UnixStream::connect(address).await?;
+                #[cfg(windows)]
+                let stream = fvm_windows::pipe::connect(&address).await?;
+                Ok::<_, std::io::Error>(TokioIo::new(stream))
+            }
         }))
         .await?;
     Ok(DaemonClient::new(channel))
@@ -132,24 +139,46 @@ fn spawn_daemon(paths: &Paths) -> Result<(), CliError> {
         .open(paths.daemon_log())?;
     let exe = std::env::current_exe()?;
     tracing::debug!(exe = %exe.display(), "starting the daemon");
-    std::process::Command::new(exe)
+    let mut command = std::process::Command::new(exe);
+    command
         .args(["daemon", "run"])
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log)
-        .process_group(0)
-        .spawn()?;
+        .stderr(log);
+    detach(&mut command);
+    command.spawn()?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn detach(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+/// No console of its own, and outside this console's Ctrl-C group.
+#[cfg(windows)]
+fn detach(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
 }
 
 /// Opens a channel to the agent of a running VM.
 pub(crate) async fn agent(vm: &Vm) -> Result<Agent, CliError> {
-    if vm.agent_socket.is_empty() {
+    let endpoint = if !vm.agent_vm_id.is_empty() {
+        AgentEndpoint::HvSocket {
+            vm_id: vm.agent_vm_id.clone(),
+            port: vm.agent_port,
+        }
+    } else if !vm.agent_socket.is_empty() {
+        AgentEndpoint::HybridVsock {
+            socket: PathBuf::from(&vm.agent_socket),
+            port: vm.agent_port,
+        }
+    } else {
         return Err(CliError::NotRunning(vm.name.clone()));
-    }
-    let endpoint = AgentEndpoint::HybridVsock {
-        socket: PathBuf::from(&vm.agent_socket),
-        port: vm.agent_port,
     };
     let channel = fvm_transport::host::connect(&endpoint, Instant::now() + AGENT_TIMEOUT).await?;
     Ok(AgentClient::new(channel))

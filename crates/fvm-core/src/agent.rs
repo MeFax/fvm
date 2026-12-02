@@ -22,3 +22,8 @@ pub mod capability {
     /// `Exec` runs as the account named in `ExecStart.user`.
     pub const EXEC_USER: &str = "exec.user";
 }
+
+/// vsock port where the agent takes the host's network frames when the VM
+/// has no network device of its own (Hyper-V): it bridges them to a TAP
+/// device. Frames are a 16-bit little-endian length followed by the frame.
+pub const NET_VSOCK_PORT: u32 = 1025;

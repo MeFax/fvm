@@ -1,6 +1,6 @@
 [package]
 name = "fvm-driver-hcs"
-description = "Experimental Host Compute Service driver for fvm (Windows hosts)"
+description = "Host Compute Service driver for fvm: Linux VMs on Windows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,21 +8,25 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-fvm-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 async-trait.workspace = true
-tokio = { workspace = true, features = ["rt", "time"] }
+fvm-core.workspace = true
+fvm-proto.workspace = true
+fvm-windows.workspace = true
+futures.workspace = true
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["rt", "time", "net", "io-util", "sync", "fs"] }
+tokio-stream.workspace = true
+tonic.workspace = true
+tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
     "Win32_System_HostComputeSystem",
-    "Win32_System_Threading",
 ] }
 
 [lints]

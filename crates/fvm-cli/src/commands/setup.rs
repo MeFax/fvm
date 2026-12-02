@@ -1,10 +1,12 @@
 //! `fvm setup` and `fvm doctor`: install runtime assets, check the host.
 
+#[cfg(not(windows))]
 use std::fs::OpenOptions;
 use std::path::Path;
 use std::process::ExitCode;
 
 use fvm_assets::Fetched;
+#[cfg(not(windows))]
 use fvm_core::host::find_program;
 use fvm_core::paths::{Paths, asset};
 use fvm_core::resources::ByteSize;
@@ -82,9 +84,11 @@ pub(crate) async fn doctor(json: bool) -> Result<ExitCode, CliError> {
     let paths = Paths::discover()?;
     let checks = vec![
         check_platform(),
-        check_kvm(),
+        check_hypervisor(),
+        #[cfg(windows)]
+        check_service().await,
         check_assets(&paths),
-        check_passt(&paths),
+        check_network(&paths),
         check_egress(),
         check_space(&paths),
         check_daemon(&paths).await,
@@ -117,7 +121,7 @@ pub(crate) async fn doctor(json: bool) -> Result<ExitCode, CliError> {
 
 fn check_platform() -> Check {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    if os == "linux" && arch == "x86_64" {
+    if matches!(os, "linux" | "windows") && arch == "x86_64" {
         Check::new("platform", Status::Ok, format!("{os} {arch}"))
     } else {
         Check::new(
@@ -125,11 +129,12 @@ fn check_platform() -> Check {
             Status::Fail,
             format!("{os} {arch} is not supported yet"),
         )
-        .fix("fvm runs on x86_64 Linux today; on Windows use WSL2")
+        .fix("fvm runs on x86_64 Linux and Windows")
     }
 }
 
-fn check_kvm() -> Check {
+#[cfg(not(windows))]
+fn check_hypervisor() -> Check {
     let kvm = Path::new("/dev/kvm");
     if !kvm.exists() {
         return Check::new("kvm", Status::Fail, "/dev/kvm does not exist").fix(
@@ -146,19 +151,31 @@ fn check_kvm() -> Check {
 
 fn check_assets(paths: &Paths) -> Check {
     let dir = paths.runtime_assets();
-    let missing: Vec<&str> = [
+    #[cfg(not(windows))]
+    let wanted = [
         fvm_assets::CLOUD_HYPERVISOR.file,
         asset::KERNEL,
         asset::INITRAMFS,
-    ]
-    .into_iter()
-    .filter(|file| !dir.join(file).is_file())
-    .collect();
+    ];
+    #[cfg(windows)]
+    let wanted = [asset::KERNEL, asset::INITRAMFS];
+    let missing: Vec<&str> = wanted
+        .into_iter()
+        .filter(|file| !dir.join(file).is_file())
+        .collect();
     if missing.is_empty() {
         Check::new(
             "assets",
             Status::Ok,
-            format!("VMM, kernel and agent in {}", dir.display()),
+            format!(
+                "{} in {}",
+                if cfg!(windows) {
+                    "kernel and agent"
+                } else {
+                    "VMM, kernel and agent"
+                },
+                dir.display()
+            ),
         )
     } else {
         let fix = if missing.contains(&asset::INITRAMFS) && embedded::initramfs().is_none() {
@@ -176,7 +193,8 @@ fn check_assets(paths: &Paths) -> Check {
     }
 }
 
-fn check_passt(paths: &Paths) -> Check {
+#[cfg(not(windows))]
+fn check_network(paths: &Paths) -> Check {
     let bundled = paths.runtime_assets().join("passt");
     match find_program("passt").or_else(|| bundled.is_file().then_some(bundled)) {
         Some(path) => Check::new("passt", Status::Ok, path.display().to_string()),
@@ -186,6 +204,56 @@ fn check_passt(paths: &Paths) -> Check {
             "not installed: VMs can only use --net none",
         )
         .fix("install passt: apt/dnf/pacman install passt"),
+    }
+}
+
+/// The Host Compute Service comes with the Virtual Machine Platform
+/// feature, which WSL2 needs too.
+#[cfg(windows)]
+fn check_hypervisor() -> Check {
+    let system = std::env::var_os("SystemRoot").map_or_else(
+        || std::path::PathBuf::from(r"C:\Windows"),
+        std::path::PathBuf::from,
+    );
+    if system.join(r"System32\vmcompute.exe").is_file() {
+        Check::new(
+            "hyperv",
+            Status::Ok,
+            "the Host Compute Service is available",
+        )
+    } else {
+        Check::new(
+            "hyperv",
+            Status::Fail,
+            "the Host Compute Service is missing",
+        )
+        .fix(
+            "enable Virtual Machine Platform (an elevated `wsl --install --no-distribution` \
+             does it), then restart",
+        )
+    }
+}
+
+/// The broker service boots VMs; without it nothing runs.
+#[cfg(windows)]
+async fn check_service() -> Check {
+    match fvm_driver_hcs::HcsDriver::probe().await {
+        Ok(version) => Check::new("service", Status::Ok, format!("running (fvm {version})")),
+        Err(err) => Check::new("service", Status::Fail, err.to_string())
+            .fix("fvm service install (asks for administrator rights once)"),
+    }
+}
+
+#[cfg(windows)]
+fn check_network(paths: &Paths) -> Check {
+    match fvm_net::Backend::locate(&paths.runtime_assets()) {
+        Some(_) => Check::new("gvproxy", Status::Ok, "guest networking is available"),
+        None => Check::new(
+            "gvproxy",
+            Status::Warn,
+            "missing: VMs can only use --net none",
+        )
+        .fix("fvm setup"),
     }
 }
 
@@ -208,9 +276,20 @@ fn check_egress() -> Check {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// On Windows fvm filters the guest's frames itself; nothing can be
+/// missing.
+#[cfg(windows)]
 fn check_egress() -> Check {
-    Check::new("filter", Status::Warn, "--net nat needs Linux")
+    Check::new(
+        "filter",
+        Status::Ok,
+        "nat keeps guests off LAN and host addresses",
+    )
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn check_egress() -> Check {
+    Check::new("filter", Status::Warn, "--net nat needs Linux or Windows")
 }
 
 fn check_space(paths: &Paths) -> Check {
@@ -250,6 +329,12 @@ async fn check_daemon(paths: &Paths) -> Check {
     }
 }
 
+#[cfg(windows)]
+fn free_bytes(path: &Path) -> Option<u64> {
+    fvm_windows::free_bytes(path).ok()
+}
+
+#[cfg(unix)]
 fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;

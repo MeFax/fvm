@@ -89,6 +89,10 @@ pub(crate) enum CliError {
     #[error("terminal error")]
     Terminal(#[source] io::Error),
 
+    #[cfg(windows)]
+    #[error("fvm service: {0}")]
+    Service(String),
+
     #[error(transparent)]
     Image(#[from] fvm_image::ImageError),
 

@@ -33,7 +33,19 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy -p fvm-agent --all-targets --target x86_64-unknown-linux-musl -- -D warnings
-          cargo clippy -p fvm-driver-hcs --target x86_64-pc-windows-gnu -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
         run: cargo test --workspace

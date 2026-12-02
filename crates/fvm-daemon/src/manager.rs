@@ -176,14 +176,9 @@ impl Manager {
             }
         };
 
-        let live = match &booted.endpoint {
-            AgentEndpoint::HybridVsock { socket, port } => Live {
-                agent_socket: Some(socket.clone()),
-                agent_port: *port,
-                address: booted.address.clone(),
-            },
-            #[allow(unreachable_patterns)]
-            _ => Live::default(),
+        let live = Live {
+            agent: Some(booted.endpoint.clone()),
+            address: booted.address.clone(),
         };
         let (kill_tx, kill_rx) = oneshot::channel();
         let (stopped_tx, stopped_rx) = watch::channel(false);
@@ -219,25 +214,20 @@ impl Manager {
     /// Stops a VM: asks the guest to power off, kills it if it does not.
     pub(crate) async fn stop(&self, reference: &str, force: bool) -> Result<api::Vm, DaemonError> {
         let slot = self.resolve(reference)?;
-        let (socket, port, kill, mut stopped) = {
+        let (agent, kill, mut stopped) = {
             let mut state = slot.state.lock().await;
             let Some(run) = state.run.as_mut() else {
                 // Already down: stopping is idempotent.
                 return Ok(self.describe(&state.record, &Live::default()));
             };
-            let target = (
-                run.live.agent_socket.clone(),
-                run.live.agent_port,
-                run.kill.take(),
-                run.stopped.clone(),
-            );
+            let target = (run.live.agent.clone(), run.kill.take(), run.stopped.clone());
             state.record.state = State::Stopping;
             self.store.save(&state.record)?;
             target
         };
 
-        if !force && let Some(socket) = socket {
-            request_shutdown(socket, port).await;
+        if !force && let Some(agent) = agent {
+            request_shutdown(&agent).await;
         }
         let grace = if force {
             Duration::ZERO
@@ -452,11 +442,10 @@ async fn supervise(
 }
 
 /// Asks the agent to power the guest off; failures only mean a kill follows.
-async fn request_shutdown(socket: std::path::PathBuf, port: u32) {
-    let endpoint = AgentEndpoint::HybridVsock { socket, port };
+async fn request_shutdown(endpoint: &AgentEndpoint) {
     let deadline = Instant::now() + SHUTDOWN_REQUEST_TIMEOUT;
     let request = async {
-        let channel = fvm_transport::host::connect(&endpoint, deadline)
+        let channel = fvm_transport::host::connect(endpoint, deadline)
             .await
             .ok()?;
         AgentClient::new(channel)

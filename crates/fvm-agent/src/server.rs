@@ -46,6 +46,7 @@ pub(crate) fn run() -> ExitCode {
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    crate::tap::spawn_bridge();
     let incoming = fvm_transport::guest::listen(VSOCK_PORT)?;
     tracing::info!(
         port = VSOCK_PORT,

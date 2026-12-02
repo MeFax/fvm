@@ -17,6 +17,10 @@ tonic.workspace = true
 tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+fvm-windows.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 tokio-vsock.workspace = true
 

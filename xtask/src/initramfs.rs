@@ -24,18 +24,23 @@ pub(crate) fn build(paths: &Paths) -> Result<()> {
 
 /// Builds the agent and writes the initramfs to `dest`.
 pub(crate) fn write(dest: &Path) -> Result<()> {
-    crate::run(
-        Command::new(cargo())
-            .args([
-                "build",
-                "--release",
-                "--package",
-                AGENT_PACKAGE,
-                "--target",
-                AGENT_TARGET,
-            ])
-            .current_dir(workspace_root()),
-    )?;
+    let mut build = Command::new(cargo());
+    build
+        .args([
+            "build",
+            "--release",
+            "--package",
+            AGENT_PACKAGE,
+            "--target",
+            AGENT_TARGET,
+        ])
+        .current_dir(workspace_root());
+    // The agent is pure Rust: Rust's own linker and bundled musl link it on
+    // any host, so Windows needs no cross toolchain.
+    if cfg!(windows) {
+        build.env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld");
+    }
+    crate::run(&mut build)?;
     let agent_path = target_dir()
         .join(AGENT_TARGET)
         .join("release")

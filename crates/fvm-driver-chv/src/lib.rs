@@ -267,6 +267,9 @@ mod tests {
         args.get(index + 1)?.to_str()
     }
 
+    // Cloud Hypervisor runs on Linux; the paths in the expectation are
+    // Unix paths.
+    #[cfg(unix)]
     #[test]
     fn builds_a_direct_boot_command_line() {
         let args = arguments(&spec()).expect("valid spec");

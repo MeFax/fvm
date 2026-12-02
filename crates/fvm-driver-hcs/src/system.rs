@@ -1,19 +1,18 @@
 //! Thin, owned wrappers over the Host Compute Service API
 //! (`computecore.dll`). Every call is synchronous: it creates an operation,
-//! starts the request and waits for the operation's result document.
+//! starts the request and waits for the operation's result document. Run
+//! them on blocking threads.
 
 use std::io;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+use fvm_windows::security::take_local_string;
+use fvm_windows::wide;
 use windows_sys::Win32::System::HostComputeSystem::{
     HCS_OPERATION, HCS_SYSTEM, HcsCloseComputeSystem, HcsCloseOperation, HcsCreateComputeSystem,
-    HcsCreateOperation, HcsGetComputeSystemProperties, HcsGrantVmAccess, HcsStartComputeSystem,
-    HcsTerminateComputeSystem, HcsWaitForOperationResult,
+    HcsCreateOperation, HcsGetComputeSystemProperties, HcsGrantVmAccess, HcsRevokeVmAccess,
+    HcsStartComputeSystem, HcsTerminateComputeSystem, HcsWaitForOperationResult,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::core::{HRESULT, PWSTR};
 
 /// Wait without a time limit.
@@ -89,7 +88,8 @@ impl Drop for System {
     }
 }
 
-/// Lets the VM with compute system id `vm_id` read `path`.
+/// Lets the VM with compute system id `vm_id` open `path`: its worker
+/// process runs as a virtual account that is granted each file.
 pub(crate) fn grant_vm_access(vm_id: &str, path: &str) -> io::Result<()> {
     let (vm_id, path) = (wide(vm_id), wide(path));
     // SAFETY: both strings are NUL-terminated and outlive the call.
@@ -99,41 +99,14 @@ pub(crate) fn grant_vm_access(vm_id: &str, path: &str) -> io::Result<()> {
     )
 }
 
-/// The SID of the user this process runs as, e.g. `S-1-5-21-...`.
-pub(crate) fn current_user_sid() -> io::Result<String> {
-    let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: the pseudo-handle of the current process needs no closing;
-    // `token` receives a handle closed below.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let result = token_user_sid(token);
-    // SAFETY: `token` was opened above and is closed once.
-    unsafe { CloseHandle(token) };
-    result
-}
-
-fn token_user_sid(token: HANDLE) -> io::Result<String> {
-    let mut len = 0u32;
-    // SAFETY: a size query: no buffer, only `len` is written.
-    unsafe { GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut len) };
-    // u64 words keep TOKEN_USER aligned.
-    let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
-    // SAFETY: the buffer holds at least `len` bytes.
-    if unsafe { GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), len, &mut len) }
-        == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: GetTokenInformation wrote a TOKEN_USER at the start.
-    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-    let mut text: PWSTR = ptr::null_mut();
-    // SAFETY: the SID lives inside `buffer`; `text` receives a LocalAlloc
-    // string freed by `take_wide`.
-    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(take_wide(text))
+/// Undoes [`grant_vm_access`].
+pub(crate) fn revoke_vm_access(vm_id: &str, path: &str) -> io::Result<()> {
+    let (vm_id, path) = (wide(vm_id), wide(path));
+    // SAFETY: both strings are NUL-terminated and outlive the call.
+    check(
+        unsafe { HcsRevokeVmAccess(vm_id.as_ptr(), path.as_ptr()) },
+        "",
+    )
 }
 
 /// One HCS operation; HCS reports results through it.
@@ -154,7 +127,8 @@ impl Operation {
         let mut document: PWSTR = ptr::null_mut();
         // SAFETY: `document` receives a LocalAlloc string or stays null.
         let hr = unsafe { HcsWaitForOperationResult(self.0, INFINITE, &mut document) };
-        let document = take_wide(document);
+        // SAFETY: null or a string HCS allocated for us.
+        let document = unsafe { take_local_string(document) };
         check(hr, &document)?;
         Ok(document)
     }
@@ -167,25 +141,8 @@ impl Drop for Operation {
     }
 }
 
-/// A NUL-terminated UTF-16 copy of `text`.
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
-}
-
-/// Reads a NUL-terminated UTF-16 string allocated by the system, and frees it.
-fn take_wide(text: PWSTR) -> String {
-    if text.is_null() {
-        return String::new();
-    }
-    // SAFETY: `text` is a NUL-terminated string from LocalAlloc; it is read
-    // up to the terminator and freed once.
-    unsafe {
-        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-        let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-        LocalFree(text.cast());
-        value
-    }
-}
+/// The HRESULT HCS answers a caller without administrator rights with.
+pub(crate) const NOT_ADMINISTRATOR: i32 = 0x8037_011B_u32 as i32;
 
 /// Turns a failed HRESULT into an error carrying HCS's own explanation.
 fn check(hr: HRESULT, document: &str) -> io::Result<()> {
@@ -196,7 +153,12 @@ fn check(hr: HRESULT, document: &str) -> io::Result<()> {
         .ok()
         .and_then(|value| value["Error"].as_str().map(str::to_owned))
         .unwrap_or_else(|| document.to_owned());
-    Err(io::Error::other(format!(
-        "HCS call failed with 0x{hr:08x}: {detail}"
-    )))
+    Err(io::Error::new(
+        if hr == NOT_ADMINISTRATOR {
+            io::ErrorKind::PermissionDenied
+        } else {
+            io::ErrorKind::Other
+        },
+        format!("HCS call failed with 0x{hr:08x}: {detail}"),
+    ))
 }

@@ -1,12 +1,15 @@
 //! Host side: from an [`AgentEndpoint`] to a gRPC [`Channel`].
 
 use std::io;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fvm_core::driver::AgentEndpoint;
 use hyper_util::rt::TokioIo;
+#[cfg(unix)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::time::{Instant, sleep};
 use tonic::transport::{Channel, Endpoint, Uri};
@@ -18,6 +21,7 @@ use crate::TransportError;
 const RETRY_DELAY: Duration = Duration::from_millis(5);
 
 /// Longest handshake reply we accept; the real one is `OK <u32>`.
+#[cfg(unix)]
 const MAX_HANDSHAKE_LINE: usize = 32;
 
 /// Opens a gRPC channel to the agent, retrying until `deadline` while the
@@ -43,16 +47,28 @@ pub async fn connect(
 }
 
 async fn try_connect(endpoint: &AgentEndpoint) -> Result<Channel, TransportError> {
+    // The authority is never resolved; the connectors below decide where
+    // bytes go.
+    let channel = Endpoint::from_static("http://agent");
     match endpoint {
+        #[cfg(unix)]
         AgentEndpoint::HybridVsock { socket, port } => {
-            let socket = socket.clone();
-            let port = *port;
-            // The authority is never resolved; the connector below decides
-            // where bytes go.
-            Endpoint::from_static("http://agent")
+            let (socket, port) = (socket.clone(), *port);
+            channel
                 .connect_with_connector(service_fn(move |_: Uri| {
                     let socket: PathBuf = socket.clone();
                     async move { connect_hybrid_vsock(&socket, port).await.map(TokioIo::new) }
+                }))
+                .await
+                .map_err(TransportError::Channel)
+        }
+        #[cfg(windows)]
+        AgentEndpoint::HvSocket { vm_id, port } => {
+            let (vm_id, port) = (vm_id.clone(), *port);
+            channel
+                .connect_with_connector(service_fn(move |_: Uri| {
+                    let vm_id = vm_id.clone();
+                    async move { crate::hvsock::connect(&vm_id, port).await.map(TokioIo::new) }
                 }))
                 .await
                 .map_err(TransportError::Channel)
@@ -66,6 +82,7 @@ async fn try_connect(endpoint: &AgentEndpoint) -> Result<Channel, TransportError
 ///
 /// Protocol: write `CONNECT <port>\n`, then read `OK <host-port>\n`. The VMM
 /// closes the connection instead when nothing listens on the guest port.
+#[cfg(unix)]
 pub async fn connect_hybrid_vsock(socket: &Path, port: u32) -> Result<UnixStream, TransportError> {
     let mut stream = UnixStream::connect(socket).await.map_err(not_ready_or_io)?;
     stream
@@ -102,7 +119,7 @@ pub async fn connect_hybrid_vsock(socket: &Path, port: u32) -> Result<UnixStream
     }
 }
 
-fn not_ready_or_io(err: io::Error) -> TransportError {
+pub(crate) fn not_ready_or_io(err: io::Error) -> TransportError {
     match err.kind() {
         io::ErrorKind::NotFound
         | io::ErrorKind::ConnectionRefused
@@ -112,7 +129,7 @@ fn not_ready_or_io(err: io::Error) -> TransportError {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use tokio::net::UnixListener;

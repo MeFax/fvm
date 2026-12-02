@@ -1,0 +1,94 @@
+# 0011: fvm on Windows
+
+- Status: accepted
+- Date: 2026-12-03
+- Supersedes ADR 0009
+
+## Context
+
+Windows 11 is the second host (plan, phase 2). Its only documented way to
+run a VM without the full Hyper-V role is the Host Compute Service (HCS),
+which WSL2 and Windows containers use; it comes with the Virtual Machine
+Platform feature, so it works on Home editions too. HCS answers only
+administrators (checked: an unelevated call fails with `0x8037011B`), HCN
+(its networking) as well, and Hyper-V attaches only VHD and VHDX disks.
+
+## Decision
+
+Same daemon, same agent, same CLI as on Linux; four pieces differ.
+
+**The broker.** A Windows service (`fvm`, LocalSystem) owns every HCS call
+and nothing else. `fvm service install` asks for administrator rights once
+(UAC), copies fvm to `Program Files\fvm` where only administrators can
+replace it, and registers `fvm.exe __broker --service`. The user's daemon
+calls it over the pipe `\.\pipe\fvm-broker`: one streaming `Run` call per
+VM, which lives exactly as long as the call. What the broker does with its
+rights is narrow:
+
+- It builds the VM document itself from cpus, memory, kernel, initramfs,
+  command line and disks; callers never send HCS JSON.
+- It opens every file while impersonating the caller (found from the pipe
+  client's process), with the access the VM needs, so a user can attach
+  only files they could open. A handle without delete sharing stays open
+  until the VM is gone, so the path cannot be swapped between the check and
+  HCS opening it.
+- The VM's Hyper-V sockets admit only SYSTEM and the caller.
+- COM1 goes to a pipe the broker owns and streams to the caller, who writes
+  `console.log`.
+
+**Transport.** The guest agent listens on vsock 1024 as before; the host
+reaches it as a Hyper-V socket (`AF_HYPERV`, the VM's runtime id, service
+GUID `00000400-FACB-11E6-BD58-64006A7986D3`). Tokio cannot poll those
+sockets, so two threads per connection bridge blocking I/O to an in-memory
+duplex stream. The daemon listens on a named pipe only its user may open,
+created first-instance so nobody can squat the name.
+
+**Disks.** Dynamic VHDs written by fvm-disk (ADR 0010): images and
+writable layers alike. SCSI disks appear late in the guest, so the agent
+waits for `/dev/sda` and `/dev/sdb`.
+
+**Network.** No NIC without HCN, so no administrator-free virtual switch.
+Instead:
+
+- The agent creates a TAP interface (`eth0`) when the command line says
+  `fvm.net=vsock`, and moves its frames over vsock port 1025, each a 16-bit
+  little-endian length and the frame.
+- The daemon runs one gvproxy (gvisor-tap-vsock, pinned v0.9.1) per VM in
+  its `stdio` mode, which speaks exactly that framing, and relays between
+  the two. gvproxy terminates the guest's connections in its own network
+  stack and opens sockets on the host as the user.
+- In `nat`, the relay drops guest frames to internal destinations: the
+  same policy as the Linux seccomp filter (ADR 0008), applied to packets.
+  gvproxy's gateway gets DNS (and ping) only; its HTTP API on port 80 would
+  let a guest open ports on the host. IPv6 is dropped.
+- Published ports listen on the host's loopback.
+- gvproxy runs in a kill-on-close job: it dies with the daemon.
+
+**Distribution.** `cargo xtask dist` on Windows builds `fvm.exe` with the
+agent initramfs embedded; the agent is pure Rust and links for musl with
+`rust-lld`, so no cross toolchain is needed. The release workflow builds
+both platforms. `install.ps1` installs `fvm.exe` into the user's profile,
+then the service, then runs `fvm setup` (gvproxy and fvm's kernel, which
+has the Hyper-V drivers).
+
+## Consequences
+
+- One elevation at install time; none afterwards.
+- A VM never outlives the broker or the daemon: the broker holds the only
+  HCS handle (`ShouldTerminateOnLastHandleClosed`), and the daemon's `Run`
+  call ends when it does.
+- Network traffic crosses one extra process (the relay) and gvproxy's
+  user-mode TCP stack; fine for tools and downloads, slower than passt.
+- Still to do on Windows: shares (Plan 9, hot-added after start),
+  snapshots, and signing the binaries.
+
+## Verified so far
+
+- The workspace builds, lints and tests clean on Windows (MSVC), and CI
+  runs the same on `windows-latest`.
+- On Windows 11 Pro: `fvm setup` downloads gvproxy; `fvm doctor` reports
+  the Host Compute Service, assets and network; `fvm pull alpine` writes a
+  dynamic VHD in 5 s, which `qemu-img` reads back as an ext4 file system
+  that `e2fsck -fn` finds clean; the daemon serves the CLI over its pipe.
+- Not yet: a VM booted through the broker. It needs the service installed,
+  which needs one UAC confirmation.

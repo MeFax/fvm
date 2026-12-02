@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use fvm_core::driver::AgentEndpoint;
 use fvm_core::network::{NetworkMode, PortForward, Protocol};
 use fvm_proto::daemon::v1 as api;
 use serde::{Deserialize, Serialize};
@@ -184,8 +185,7 @@ impl Spec {
 /// Details only known while the VM runs.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Live {
-    pub(crate) agent_socket: Option<PathBuf>,
-    pub(crate) agent_port: u32,
+    pub(crate) agent: Option<AgentEndpoint>,
     pub(crate) address: Option<String>,
 }
 
@@ -206,12 +206,20 @@ impl VmRecord {
                 State::Failed => api::VmState::Failed,
             }
             .into(),
-            agent_socket: live
-                .agent_socket
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_default(),
-            agent_port: live.agent_port,
+            agent_socket: match &live.agent {
+                Some(AgentEndpoint::HybridVsock { socket, .. }) => socket.display().to_string(),
+                _ => String::new(),
+            },
+            agent_vm_id: match &live.agent {
+                Some(AgentEndpoint::HvSocket { vm_id, .. }) => vm_id.clone(),
+                _ => String::new(),
+            },
+            agent_port: match &live.agent {
+                Some(
+                    AgentEndpoint::HybridVsock { port, .. } | AgentEndpoint::HvSocket { port, .. },
+                ) => *port,
+                _ => 0,
+            },
             address: live.address.clone().unwrap_or_default(),
             created_unix: self.created_unix,
             started_unix: self.started_unix,

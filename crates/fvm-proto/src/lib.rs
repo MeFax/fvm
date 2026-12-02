@@ -20,3 +20,13 @@ pub mod daemon {
         tonic::include_proto!("fvm.daemon.v1");
     }
 }
+
+/// The Windows broker API: the privileged service that makes Host Compute
+/// Service calls for unprivileged users.
+pub mod broker {
+    /// Version 1 of the broker API.
+    pub mod v1 {
+        #![allow(missing_debug_implementations, unreachable_pub, clippy::all)]
+        tonic::include_proto!("fvm.broker.v1");
+    }
+}

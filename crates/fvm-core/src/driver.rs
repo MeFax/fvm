@@ -80,8 +80,8 @@ pub enum AgentEndpoint {
     HvSocket {
         /// Runtime id of the compute system, a GUID.
         vm_id: String,
-        /// Service GUID standing for the agent's vsock port.
-        service_id: String,
+        /// Guest vsock port; the host addresses it as a service GUID.
+        port: u32,
     },
 }
 

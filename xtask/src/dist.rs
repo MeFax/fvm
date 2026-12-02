@@ -9,10 +9,31 @@ use fvm_core::paths::{Paths, asset};
 
 use crate::initramfs::{self, cargo, target_dir, workspace_root};
 
-/// Target of release binaries: static, so one file runs on any distro.
-const RELEASE_TARGET: &str = "x86_64-unknown-linux-musl";
+/// What `dist` builds on this host: a static Linux binary, or a Windows one.
+#[cfg(not(windows))]
+const RELEASE: Release = Release {
+    target: "x86_64-unknown-linux-musl",
+    binary: "fvm",
+    platform: "x86_64-linux",
+    extension: "",
+};
+#[cfg(windows)]
+const RELEASE: Release = Release {
+    target: "x86_64-pc-windows-msvc",
+    binary: "fvm.exe",
+    platform: "x86_64-windows",
+    extension: ".exe",
+};
 
-/// Builds `fvm` with the agent initramfs embedded, into `target/dist/`.
+struct Release {
+    target: &'static str,
+    binary: &'static str,
+    platform: &'static str,
+    extension: &'static str,
+}
+
+/// Builds `fvm` with the agent initramfs embedded, into `target/dist/`, and
+/// writes its checksum next to it (`SHA256SUMS-<platform>`).
 pub(crate) fn dist() -> Result<()> {
     let out = target_dir().join("dist");
     fs::create_dir_all(&out)?;
@@ -27,20 +48,23 @@ pub(crate) fn dist() -> Result<()> {
                 "--package",
                 "fvm-cli",
                 "--target",
-                RELEASE_TARGET,
+                RELEASE.target,
             ])
             .env("FVM_EMBED_INITRAMFS", &initramfs)
             .current_dir(workspace_root()),
     )?;
     let built = target_dir()
-        .join(RELEASE_TARGET)
+        .join(RELEASE.target)
         .join("release")
-        .join("fvm");
+        .join(RELEASE.binary);
     let version = env!("CARGO_PKG_VERSION");
-    let name = format!("fvm-{version}-x86_64-linux");
+    let name = format!("fvm-{version}-{}{}", RELEASE.platform, RELEASE.extension);
     fs::copy(&built, out.join(&name)).with_context(|| format!("copy {}", built.display()))?;
     let digest = fvm_assets::sha256_file(&out.join(&name))?;
-    fs::write(out.join("SHA256SUMS"), format!("{digest}  {name}\n"))?;
+    fs::write(
+        out.join(format!("SHA256SUMS-{}", RELEASE.platform)),
+        format!("{digest}  {name}\n"),
+    )?;
     println!("built     {}", out.join(&name).display());
     Ok(())
 }

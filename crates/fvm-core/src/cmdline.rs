@@ -27,6 +27,10 @@ pub mod key {
     pub const GATEWAY: &str = "gateway";
     /// IPv4 DNS server.
     pub const DNS: &str = "dns";
+    /// How the network reaches the guest when it is not a virtio-net device:
+    /// `vsock` makes the agent bridge a TAP device to
+    /// [`crate::agent::NET_VSOCK_PORT`].
+    pub const NET: &str = "net";
 }
 
 /// A kernel command line under construction.

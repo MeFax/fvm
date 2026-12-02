@@ -24,34 +24,52 @@ const AGENT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Lines per log quoted when a boot fails.
 const LOG_TAIL_LINES: usize = 15;
 /// File name of a VM's writable disk.
-pub(crate) const RW_DISK: &str = "rw.ext4";
+pub(crate) const RW_DISK: &str = if cfg!(windows) { "rw.vhd" } else { "rw.ext4" };
 
 /// The host side of a VM's network, kept alive while the VM runs.
-#[cfg(target_os = "linux")]
-pub(crate) type NetworkHandle = fvm_net::PasstNetwork;
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) type NetworkHandle = fvm_net::Network;
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) type NetworkHandle = ();
+
+/// Where the guest finds its disks: virtio-blk under Cloud Hypervisor, SCSI
+/// under Hyper-V.
+#[cfg(not(windows))]
+const DEVICES: [&str; 2] = ["/dev/vda", "/dev/vdb"];
+#[cfg(windows)]
+const DEVICES: [&str; 2] = ["/dev/sda", "/dev/sdb"];
 
 /// What booting needs, resolved once at daemon start.
 #[derive(Debug)]
 pub(crate) struct BootEnv {
     driver: Arc<dyn Driver>,
-    #[cfg(target_os = "linux")]
-    passt: Option<fvm_net::Passt>,
+    #[cfg(any(target_os = "linux", windows))]
+    net: Option<fvm_net::Backend>,
     kernel: PathBuf,
     initramfs: PathBuf,
     images: fvm_image::ImageStore,
 }
 
 impl BootEnv {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn discover(paths: &Paths) -> Result<Self, DaemonError> {
         let assets = paths.runtime_assets();
-        let vmm = assets.join(fvm_driver_chv::BINARY_NAME);
         let kernel = assets.join(asset::KERNEL);
         let initramfs = assets.join(asset::INITRAMFS);
-        let missing: Vec<_> = [&vmm, &kernel, &initramfs]
+        #[cfg(target_os = "linux")]
+        let (driver, vmm): (Arc<dyn Driver>, Option<PathBuf>) = {
+            let vmm = assets.join(fvm_driver_chv::BINARY_NAME);
+            (
+                Arc::new(fvm_driver_chv::CloudHypervisor::new(vmm.clone())),
+                Some(vmm),
+            )
+        };
+        #[cfg(windows)]
+        let (driver, vmm): (Arc<dyn Driver>, Option<PathBuf>) =
+            (Arc::new(fvm_driver_hcs::HcsDriver), None);
+        let missing: Vec<_> = [Some(&kernel), Some(&initramfs), vmm.as_ref()]
             .into_iter()
+            .flatten()
             .filter(|path| !path.is_file())
             .map(|path| path.display().to_string())
             .collect();
@@ -62,15 +80,15 @@ impl BootEnv {
             )));
         }
         Ok(Self {
-            driver: Arc::new(fvm_driver_chv::CloudHypervisor::new(vmm)),
-            passt: fvm_net::Passt::locate(&assets),
+            driver,
+            net: fvm_net::Backend::locate(&assets),
             kernel,
             initramfs,
             images: fvm_image::ImageStore::new(paths),
         })
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     pub(crate) fn discover(_paths: &Paths) -> Result<Self, DaemonError> {
         Err(DaemonError::Unsupported("running VMs"))
     }
@@ -110,9 +128,10 @@ pub(crate) async fn boot(
     let runtime_dir = paths.vm_runtime_dir(&id);
     let rw_disk = data_dir.join(RW_DISK);
 
+    let [root_device, rw_device] = DEVICES;
     let mut cmdline = KernelCmdline::new();
     cmdline
-        .set(key::ROOT, "/dev/vda")
+        .set(key::ROOT, root_device)
         .and_then(|c| c.set(key::ROOT_FS, "ext4"))
         .and_then(|c| c.set(key::HOSTNAME, &record.name))
         .map_err(|err| DaemonError::InvalidSpec(err.to_string()))?;
@@ -128,19 +147,25 @@ pub(crate) async fn boot(
             read_only: false,
         });
         cmdline
-            .set(key::RW, "/dev/vdb")
+            .set(key::RW, rw_device)
             .map_err(|err| DaemonError::InvalidSpec(err.to_string()))?;
     }
 
     let started = Instant::now();
-    let addressing = GuestAddressing::default();
-    let network = start_network(env, record, addressing, &runtime_dir).await?;
+    let mut network = start_network(env, record, &runtime_dir).await?;
     let attachment = match &network {
-        Some(network) => {
+        Some((network, addressing)) => {
             addressing
                 .write_to(&mut cmdline)
                 .map_err(|err| DaemonError::InvalidSpec(err.to_string()))?;
-            Some(attachment_of(network))
+            let attachment = network.attachment().cloned();
+            if attachment.is_none() {
+                // No network device: the agent bridges one over vsock.
+                cmdline
+                    .set(key::NET, "vsock")
+                    .map_err(|err| DaemonError::InvalidSpec(err.to_string()))?;
+            }
+            attachment
         }
         None => None,
     };
@@ -164,33 +189,46 @@ pub(crate) async fn boot(
         .map_err(|err| DaemonError::Boot(err.to_string()))?;
     let endpoint = machine.agent_endpoint().clone();
     wait_for_agent(machine.as_mut(), &endpoint).await?;
+    if let Some((network, _)) = network.as_mut() {
+        network
+            .attach_guest(&endpoint)
+            .await
+            .map_err(|err| DaemonError::Boot(format!("network: {err}")))?;
+    }
 
     Ok(Booted {
         machine,
-        address: network.as_ref().map(|_| addressing.address.to_string()),
-        network,
+        address: network
+            .as_ref()
+            .map(|(_, addressing)| addressing.address.to_string()),
+        network: network.map(|(network, _)| network),
         endpoint,
         boot_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     })
 }
 
+/// What to say when the network backend is missing.
 #[cfg(target_os = "linux")]
+const NO_BACKEND: &str =
+    "passt is not installed; install it (apt/dnf/pacman install passt) or use --net none";
+#[cfg(windows)]
+const NO_BACKEND: &str = "gvproxy is missing; run `fvm setup` or use --net none";
+
+#[cfg(any(target_os = "linux", windows))]
 async fn start_network(
     env: &BootEnv,
     record: &VmRecord,
-    addressing: GuestAddressing,
     runtime_dir: &Path,
-) -> Result<Option<NetworkHandle>, DaemonError> {
+) -> Result<Option<(NetworkHandle, GuestAddressing)>, DaemonError> {
     let mode = NetworkMode::from(record.spec.network);
     if mode == NetworkMode::None {
         return Ok(None);
     }
-    let passt = env.passt.as_ref().ok_or_else(|| {
-        DaemonError::Missing(
-            "passt is not installed; install it (apt/dnf/pacman install passt) or use --net none"
-                .to_owned(),
-        )
-    })?;
+    let backend = env
+        .net
+        .as_ref()
+        .ok_or_else(|| DaemonError::Missing(NO_BACKEND.to_owned()))?;
+    let addressing = backend.addressing();
     let spec = fvm_net::NetworkSpec {
         mode,
         addressing,
@@ -198,34 +236,23 @@ async fn start_network(
         capture: record.spec.capture.clone(),
         state_dir: runtime_dir.to_path_buf(),
     };
-    passt
+    backend
         .start(&spec)
         .await
-        .map(Some)
+        .map(|network| Some((network, addressing)))
         .map_err(|err| DaemonError::Boot(format!("network: {err}")))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 async fn start_network(
     _env: &BootEnv,
     record: &VmRecord,
-    _addressing: GuestAddressing,
     _runtime_dir: &Path,
-) -> Result<Option<NetworkHandle>, DaemonError> {
+) -> Result<Option<(NetworkHandle, GuestAddressing)>, DaemonError> {
     match NetworkMode::from(record.spec.network) {
         NetworkMode::None => Ok(None),
         _ => Err(DaemonError::Unsupported("guest networking")),
     }
-}
-
-#[cfg(target_os = "linux")]
-fn attachment_of(network: &NetworkHandle) -> fvm_core::network::NetworkAttachment {
-    network.attachment().clone()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn attachment_of(_network: &NetworkHandle) -> fvm_core::network::NetworkAttachment {
-    unreachable!("no network backend exists on this host")
 }
 
 /// Waits until the agent answers `Hello`, failing early if the VM stops.

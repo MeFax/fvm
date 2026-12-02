@@ -44,7 +44,8 @@ impl Paths {
         }
         let dirs = directories::ProjectDirs::from("", "", brand::NAME)
             .ok_or(NoDataDir { var: home_var })?;
-        let data = dirs.data_dir().to_path_buf();
+        // Local, not roaming: VM disks must never follow a roaming profile.
+        let data = dirs.data_local_dir().to_path_buf();
         let run = dirs
             .runtime_dir()
             .map_or_else(|| data.join("run"), Path::to_path_buf);
@@ -74,14 +75,6 @@ impl Paths {
         self.data.join("images")
     }
 
-    /// Root disk of a local image.
-    ///
-    /// Development layout: one ext4 file per image. The OCI image store
-    /// replaces it in phase 1.
-    pub fn image_disk(&self, image: &str) -> PathBuf {
-        self.images().join(format!("{image}.ext4"))
-    }
-
     /// Private runtime directory of a VM: sockets. Gone when the VM stops.
     pub fn vm_runtime_dir(&self, id: &VmId) -> PathBuf {
         self.run.join("vms").join(id.as_str())
@@ -100,6 +93,22 @@ impl Paths {
     /// Unix socket of the daemon.
     pub fn daemon_socket(&self) -> PathBuf {
         self.run.join(format!("{}.sock", crate::brand::DAEMON_NAME))
+    }
+
+    /// Named pipe of the daemon (Windows). Pipe names are global, so the name
+    /// carries a hash of the data directory: one daemon per user and
+    /// `FVM_HOME`.
+    pub fn daemon_pipe(&self) -> String {
+        // FNV-1a: stable across builds, unlike `DefaultHasher`.
+        let hash = self
+            .data
+            .to_string_lossy()
+            .to_lowercase()
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        format!(r"\\.\pipe\{}-{hash:016x}", crate::brand::DAEMON_NAME)
     }
 
     /// Lock file that keeps a second daemon from starting.
@@ -126,10 +135,11 @@ mod tests {
     fn home_layout_keeps_everything_together() {
         let paths = Paths::with_home(PathBuf::from("/x"));
         assert_eq!(paths.runtime_assets(), PathBuf::from("/x/runtime"));
-        assert_eq!(
-            paths.image_disk("alpine"),
-            PathBuf::from("/x/images/alpine.ext4")
-        );
+        assert_eq!(paths.images(), PathBuf::from("/x/images"));
+        let pipe = paths.daemon_pipe();
+        assert!(pipe.starts_with(r"\\.\pipe\fvmd-"), "{pipe}");
+        assert_eq!(pipe, Paths::with_home(PathBuf::from("/X")).daemon_pipe());
+        assert_ne!(pipe, Paths::with_home(PathBuf::from("/y")).daemon_pipe());
         assert!(
             paths
                 .vm_runtime_dir(&VmId::generate())

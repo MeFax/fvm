@@ -36,7 +36,8 @@ enum Task {
     Setup,
     /// Build the guest kernel from ../fvm-images and install it for development.
     Kernel,
-    /// Build the release binary (static, agent embedded) into target/dist.
+    /// Build the release binary for this host (agent embedded) into
+    /// target/dist.
     Dist,
 }
 

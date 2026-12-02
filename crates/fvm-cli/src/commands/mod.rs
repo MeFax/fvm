@@ -6,6 +6,8 @@ mod diff;
 mod exec;
 mod images;
 mod run;
+#[cfg(windows)]
+mod service;
 mod setup;
 mod vm;
 
@@ -38,10 +40,18 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Setup => setup::setup(json).await,
         Command::Doctor => setup::doctor(json).await,
         Command::Daemon(command) => daemon::daemon(command, json).await,
+        #[cfg(windows)]
+        Command::Service(command) => service::service(command, json),
+        // Handled in `main`, before any runtime exists.
+        #[cfg(windows)]
+        Command::Broker(_) => Ok(ExitCode::SUCCESS),
         Command::Version => version(json),
         Command::External(args) => crate::plugin::run(args, json, 0),
     }
 }
+
+#[cfg(windows)]
+pub(crate) use service::broker;
 
 /// Connects to the daemon, starting it if needed.
 async fn connect() -> Result<client::Daemon, CliError> {

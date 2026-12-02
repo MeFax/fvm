@@ -824,11 +824,13 @@ dependencies = [
  "fvm-assets",
  "fvm-core",
  "fvm-daemon",
+ "fvm-driver-hcs",
  "fvm-image",
  "fvm-net",
  "fvm-proto",
  "fvm-term",
  "fvm-transport",
+ "fvm-windows",
  "hyper-util",
  "libc",
  "miette",
@@ -842,6 +844,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "windows-service",
 ]
 
 [[package]]
@@ -861,11 +864,12 @@ dependencies = [
  "futures",
  "fvm-core",
  "fvm-driver-chv",
+ "fvm-driver-hcs",
  "fvm-image",
  "fvm-net",
  "fvm-proto",
  "fvm-transport",
- "libc",
+ "fvm-windows",
  "serde",
  "serde_json",
  "thiserror",
@@ -900,12 +904,18 @@ name = "fvm-driver-hcs"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures",
  "fvm-core",
+ "fvm-proto",
+ "fvm-windows",
+ "hyper-util",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
  "tracing",
- "uuid",
  "windows-sys 0.61.2",
 ]
 
@@ -933,6 +943,7 @@ name = "fvm-net"
 version = "0.0.1"
 dependencies = [
  "fvm-core",
+ "fvm-windows",
  "libc",
  "thiserror",
  "tokio",
@@ -944,6 +955,7 @@ name = "fvm-proto"
 version = "0.0.1"
 dependencies = [
  "prost",
+ "protoc-bin-vendored",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
@@ -963,6 +975,7 @@ version = "0.0.1"
 dependencies = [
  "futures",
  "fvm-core",
+ "fvm-windows",
  "hyper-util",
  "thiserror",
  "tokio",
@@ -970,6 +983,17 @@ dependencies = [
  "tonic",
  "tower",
  "tracing",
+]
+
+[[package]]
+name = "fvm-windows"
+version = "0.0.1"
+dependencies = [
+ "futures",
+ "tokio",
+ "tonic",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1949,6 +1973,70 @@ checksum = "f29a7c4c7a84cef41a53d338a2d10d4f1b043ea5c3dde26db22ee2c9c1b1c75b"
 dependencies = [
  "prost",
 ]
+
+[[package]]
+name = "protoc-bin-vendored"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8760a25b6ff9c620324822737e468478fa092234190d2e449760344354896ed9"
+dependencies = [
+ "protoc-bin-vendored-linux-aarch_64",
+ "protoc-bin-vendored-linux-ppcle_64",
+ "protoc-bin-vendored-linux-s390_64",
+ "protoc-bin-vendored-linux-x86_32",
+ "protoc-bin-vendored-linux-x86_64",
+ "protoc-bin-vendored-macos-aarch_64",
+ "protoc-bin-vendored-macos-x86_64",
+ "protoc-bin-vendored-win32",
+]
+
+[[package]]
+name = "protoc-bin-vendored-linux-aarch_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73fa2624782ca04cd44f51554566717377acd240e4c0016d757dd74fccc9324f"
+
+[[package]]
+name = "protoc-bin-vendored-linux-ppcle_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2417e9817fa237dab803ad4dda7357a111656e242959cc6b8f9a1a583367d42"
+
+[[package]]
+name = "protoc-bin-vendored-linux-s390_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d189c34636356a46a7ed3188233dc8a88c431278cc54d4a19b096a2d270e985"
+
+[[package]]
+name = "protoc-bin-vendored-linux-x86_32"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "171e39f1e846e5f322ced1ac3b8d4cd3a3833ca24b6e5d58b3632574fe6204fa"
+
+[[package]]
+name = "protoc-bin-vendored-linux-x86_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "873cdcc097593432086661aa432b8078f1cd87bfb02847c332e98ae2c119e966"
+
+[[package]]
+name = "protoc-bin-vendored-macos-aarch_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eeb72df001783b8297847fe8f5f874ee400fd742c843d60583e8c23d96977c7f"
+
+[[package]]
+name = "protoc-bin-vendored-macos-x86_64"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04652167eca899dda05f32f5481adeaf25c623a98ce2fc146a001cc59a2add7"
+
+[[package]]
+name = "protoc-bin-vendored-win32"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "263a3f48f01e7309e857138bd47f785585b4a005e8e56c6d2824ce91195999c3"
 
 [[package]]
 name = "pulldown-cmark"
@@ -3191,6 +3279,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3275,6 +3369,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-service"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "857224b3b211c6f3616921f081ee54721ee3ad2ace2fac6a6337e032f7b4dcf2"
+dependencies = [
+ "bitflags",
+ "widestring",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

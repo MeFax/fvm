@@ -51,8 +51,32 @@ pub const KERNEL: Pinned = Pinned {
     replace: false,
 };
 
-/// Everything `fvm setup` downloads.
+/// fvm's own guest kernel (fvm-images): virtio and Hyper-V drivers, erofs,
+/// BTF and full netfilter.
+pub const FVM_KERNEL: Pinned = Pinned {
+    file: "vmlinux",
+    url: "https://github.com/MeFax/fvm-images/releases/download/kernel-6.18.66/vmlinux",
+    sha256: "26ef459006de54301d777786f114c0c7cd6a481b7d70acabcf6dcf90bfd076c8",
+    executable: false,
+    replace: false,
+};
+
+/// gvproxy v0.9.1, the user-mode network stack fvm gives Windows guests.
+pub const GVPROXY: Pinned = Pinned {
+    file: "gvproxy.exe",
+    url: "https://github.com/containers/gvisor-tap-vsock/releases/download/v0.9.1/gvproxy-windows.exe",
+    sha256: "67d39fd25bb883814c4d0e6d914d717e3795719a08818c516391f032a2d171dc",
+    executable: true,
+    replace: true,
+};
+
+/// Everything `fvm setup` downloads on this host.
+#[cfg(not(windows))]
 pub const PINNED: [Pinned; 2] = [CLOUD_HYPERVISOR, KERNEL];
+/// Everything `fvm setup` downloads on this host. Hyper-V guests need fvm's
+/// own kernel, which has the Hyper-V drivers.
+#[cfg(windows)]
+pub const PINNED: [Pinned; 2] = [GVPROXY, FVM_KERNEL];
 
 /// What fetching did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

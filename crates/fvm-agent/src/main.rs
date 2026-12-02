@@ -27,6 +27,8 @@ mod net;
 mod pty;
 #[cfg(target_os = "linux")]
 mod server;
+#[cfg(target_os = "linux")]
+mod tap;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

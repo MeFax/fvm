@@ -103,10 +103,12 @@ message Vm {
   string name = 2;
   VmSpec spec = 3;
   VmState state = 4;
-  // Unix socket of the VMM's hybrid vsock, and the agent's port. Set while
-  // the VM runs.
+  // Where the agent is while the VM runs: its vsock port, behind either the
+  // VMM's hybrid vsock socket (Linux) or the Hyper-V runtime id of the VM
+  // (Windows).
   string agent_socket = 5;
   uint32 agent_port = 6;
+  string agent_vm_id = 13;
   // Guest IPv4 address, when the VM has a network.
   string address = 7;
   int64 created_unix = 8;

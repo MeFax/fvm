@@ -70,6 +70,14 @@ pub(crate) enum Command {
     /// Manage the background daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
+    /// Manage the Windows service that boots VMs for every user.
+    #[cfg(windows)]
+    #[command(subcommand)]
+    Service(ServiceCommand),
+    /// Serve the Windows broker; what the service runs.
+    #[cfg(windows)]
+    #[command(name = "__broker", hide = true)]
+    Broker(BrokerArgs),
     /// Show version information.
     Version,
     /// An external command: `fvm NAME ARGS...` runs `fvm-NAME ARGS...`.
@@ -275,6 +283,31 @@ pub(crate) enum DaemonCommand {
     Stop,
     /// Show whether the daemon runs.
     Status,
+}
+
+/// `fvm service` subcommands.
+#[cfg(windows)]
+#[derive(Debug, Subcommand)]
+pub(crate) enum ServiceCommand {
+    /// Install (or update) and start the service; asks for administrator
+    /// rights.
+    Install,
+    /// Stop and remove the service; asks for administrator rights.
+    Uninstall,
+    /// Show whether the service is installed and running.
+    Status,
+}
+
+/// `fvm __broker` options.
+#[cfg(windows)]
+#[derive(Debug, Args)]
+pub(crate) struct BrokerArgs {
+    /// Run under the Windows service manager.
+    #[arg(long)]
+    pub(crate) service: bool,
+    /// Append the log to this file instead of standard error.
+    #[arg(long)]
+    pub(crate) log: Option<std::path::PathBuf>,
 }
 
 /// `--net` values.

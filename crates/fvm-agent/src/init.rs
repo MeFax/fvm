@@ -70,6 +70,11 @@ fn prepare() -> io::Result<()> {
     if let Some(hostname) = &params.hostname {
         set_hostname(hostname);
     }
+    if params.net_over_vsock
+        && let Err(err) = crate::tap::create()
+    {
+        eprintln!("fvm-agent: cannot create {}: {err}", crate::tap::INTERFACE);
+    }
     crate::net::configure(params.network.as_ref());
     // `Diff` should not report the agent's own housekeeping.
     crate::files::remember_own_files(&["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"]);
@@ -110,9 +115,13 @@ fn mount_api_filesystems() -> io::Result<()> {
 fn switch_root(device: &str, fs_type: &str, rw_device: Option<&str>) -> io::Result<()> {
     use staging::{LOWER, ROOT, RW, UPPER, WORK};
 
+    wait_for_device(device)?;
     mount_fs(device, LOWER, fs_type, MountFlags::RDONLY, None)?;
     match rw_device {
-        Some(rw) => mount_fs(rw, RW, "ext4", nosuid_nodev(), None)?,
+        Some(rw) => {
+            wait_for_device(rw)?;
+            mount_fs(rw, RW, "ext4", nosuid_nodev(), None)?
+        }
         None => mount_fs("tmpfs", RW, "tmpfs", nosuid_nodev(), Some(c"mode=0755"))?,
     }
     fs::create_dir_all(UPPER)?;
@@ -139,6 +148,24 @@ fn switch_root(device: &str, fs_type: &str, rw_device: Option<&str>) -> io::Resu
     mount_move(".", "/").map_err(|err| context(err, "move the new root onto /"))?;
     rustix::process::chroot(".")?;
     rustix::process::chdir("/")?;
+    Ok(())
+}
+
+/// Waits for a disk to appear. virtio disks exist before init runs; SCSI
+/// disks under Hyper-V are probed in the background and show up a little
+/// later.
+fn wait_for_device(device: &str) -> io::Result<()> {
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while !std::path::Path::new(device).exists() {
+        if std::time::Instant::now() > deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{device} did not appear within {TIMEOUT:?}"),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     Ok(())
 }
 
