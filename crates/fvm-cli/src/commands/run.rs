@@ -23,6 +23,12 @@ use crate::session;
 const DEFAULT_DETACHED_DISK: ByteSize = ByteSize::from_mib(8 * 1024);
 
 pub(crate) async fn run(args: RunArgs, json: bool) -> Result<ExitCode, CliError> {
+    if args.detach && args.exec.user.is_some() {
+        return Err(CliError::InvalidArgs(
+            "--user applies to the command; with --detach, pass it to `fvm shell` or `fvm exec`"
+                .to_owned(),
+        ));
+    }
     let options = exec_options(&args.exec, args.command.clone())?;
     let ephemeral = !args.detach || args.rm;
     let spec = vm_spec(&args, ephemeral)?;

@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 use std::process::ExitCode;
 
+use fvm_core::agent::capability;
 use fvm_proto::agent::v1::agent_client::AgentClient;
 use fvm_proto::agent::v1::{
-    ExecEvent, ExecRequest, ExecStart, Exited, StdinClose, TerminalSize, exec_event::Event,
-    exec_request::Msg, exited,
+    ExecEvent, ExecRequest, ExecStart, Exited, HelloRequest, StdinClose, TerminalSize,
+    exec_event::Event, exec_request::Msg, exited,
 };
 use fvm_term::{RawMode, Resizes, TermSize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,6 +30,8 @@ pub(crate) struct ExecOptions {
     pub(crate) argv: Vec<String>,
     pub(crate) env: HashMap<String, String>,
     pub(crate) cwd: Option<String>,
+    /// Account to run as; `None` is root.
+    pub(crate) user: Option<String>,
     /// Run in a terminal, with this process's terminal in raw mode.
     pub(crate) tty: bool,
 }
@@ -73,6 +76,9 @@ pub(crate) async fn exec(
         None
     };
     let tty = options.tty;
+    if options.user.is_some() {
+        require(agent, capability::EXEC_USER).await?;
+    }
 
     let (requests, outgoing) = mpsc::channel(REQUEST_QUEUE);
     let start = ExecStart {
@@ -81,6 +87,7 @@ pub(crate) async fn exec(
         cwd: options.cwd.unwrap_or_default(),
         tty,
         size: size.map(terminal_size),
+        user: options.user.unwrap_or_default(),
     };
     // Cannot fail: the receiver is alive until handed to the call below.
     let _ = requests.send(request(Msg::Start(start))).await;
@@ -107,6 +114,27 @@ pub(crate) async fn exec(
     }
     drop(raw_mode);
     outcome
+}
+
+/// Fails unless the agent reports `capability`. Agents ignore fields they do
+/// not know, so a request relying on a new field must check first.
+async fn require(
+    agent: &mut AgentClient<Channel>,
+    capability: &'static str,
+) -> Result<(), CliError> {
+    let hello = agent
+        .hello(HelloRequest {
+            protocol_version: fvm_core::agent::PROTOCOL_VERSION,
+            host_version: env!("CARGO_PKG_VERSION").to_owned(),
+        })
+        .await
+        .map_err(CliError::agent("greet the agent"))?
+        .into_inner();
+    if hello.capabilities.iter().any(|name| name == capability) {
+        Ok(())
+    } else {
+        Err(CliError::AgentLacks(capability))
+    }
 }
 
 /// Copies output events to stdout/stderr until the exit event.

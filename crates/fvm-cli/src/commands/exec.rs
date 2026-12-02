@@ -19,6 +19,7 @@ pub(crate) async fn exec(args: ExecArgs) -> Result<ExitCode, CliError> {
 pub(crate) async fn shell(args: ShellArgs) -> Result<ExitCode, CliError> {
     let options = ExecOptions {
         tty: fvm_term::is_interactive(),
+        user: args.user,
         ..exec_options(&ExecOptionsArgs::default(), Vec::new())?
     };
     run_in(&args.vm, options).await
@@ -70,6 +71,7 @@ pub(crate) fn exec_options(
         argv,
         env,
         cwd: args.workdir.clone(),
+        user: args.user.clone(),
         tty,
     })
 }

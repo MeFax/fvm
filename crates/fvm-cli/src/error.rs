@@ -60,6 +60,12 @@ pub(crate) enum CliError {
         message: String,
     },
 
+    #[error("the agent in this VM does not support `{0}`")]
+    #[diagnostic(help(
+        "it predates this fvm; restart the VM with `fvm stop` and `fvm start` to update it"
+    ))]
+    AgentLacks(&'static str),
+
     #[error("the agent closed the session without reporting an exit status")]
     AgentHungUp,
 

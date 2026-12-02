@@ -162,12 +162,22 @@ pub(crate) struct ExecOptionsArgs {
     /// Working directory inside the VM.
     #[arg(short, long)]
     pub(crate) workdir: Option<String>,
+
+    /// Run as this account instead of root: NAME, UID, NAME:GROUP or
+    /// UID:GID, as the VM's /etc/passwd and /etc/group know them.
+    #[arg(short, long, value_name = "USER[:GROUP]")]
+    pub(crate) user: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct ShellArgs {
     /// VM name or id.
     pub(crate) vm: String,
+
+    /// Log in as this account instead of root: NAME, UID, NAME:GROUP or
+    /// UID:GID, as the VM's /etc/passwd and /etc/group know them.
+    #[arg(short, long, value_name = "USER[:GROUP]")]
+    pub(crate) user: Option<String>,
 }
 
 #[derive(Debug, Args)]
