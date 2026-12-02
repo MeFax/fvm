@@ -1,108 +1,76 @@
-//! `fvm run`: boot a VM, run one command in it, remove the VM.
+//! `fvm run`: create a VM, boot it, and either run a command in it or leave
+//! it running in the background.
 
-use std::collections::HashMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use fvm_core::agent::PROTOCOL_VERSION;
-use fvm_core::cmdline::{KernelCmdline, key};
-use fvm_core::driver::{Disk, DiskFormat, Driver, LaunchSpec, Machine};
-use fvm_core::network::{GuestAddressing, NetworkMode};
-use fvm_core::paths::{Paths, asset};
-use fvm_core::vm::{VmId, VmName};
-use fvm_proto::agent::v1::agent_client::AgentClient;
-use fvm_proto::agent::v1::{HelloRequest, ShutdownRequest};
-use fvm_transport::TransportError;
-use tokio::time::{Instant, timeout};
-use tonic::transport::Channel;
+use fvm_core::network::{NetworkMode, Protocol};
+use fvm_core::resources::ByteSize;
+use fvm_proto::daemon::v1 as api;
+use fvm_proto::daemon::v1::{CreateVmRequest, StopVmRequest, VmRef};
+use tokio::time::Instant;
 
-use crate::cli::RunArgs;
-use crate::commands::images::local_images;
+use crate::cli::{ResourceArgs, RunArgs};
+use crate::client::{self, Daemon};
+use crate::commands::exec::exec_options;
+use crate::commands::{connect, parse_labels};
 use crate::error::CliError;
-use crate::session::{self, ExecOptions};
+use crate::output::{self, VmView};
+use crate::session;
 
-/// How long the guest may take to boot and answer.
-const AGENT_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long the agent may take to acknowledge a shutdown request.
-const SHUTDOWN_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
-/// How long the VM may take to power off before it is killed.
-const POWER_OFF_TIMEOUT: Duration = Duration::from_secs(3);
-/// Lines per log shown when a boot fails.
-const LOG_TAIL_LINES: usize = 20;
+/// Persistent disk of a detached VM when `--disk` is not given.
+const DEFAULT_DETACHED_DISK: ByteSize = ByteSize::from_mib(8 * 1024);
 
-pub(crate) async fn run(args: RunArgs) -> Result<ExitCode, CliError> {
-    let paths = Paths::discover()?;
-    let driver = host_driver(&paths)?;
-    let kernel = paths.runtime_assets().join(asset::KERNEL);
-    let initramfs = paths.runtime_assets().join(asset::INITRAMFS);
-    require_files(&[&kernel, &initramfs])?;
-    let disk = image_disk(&paths, &args.image)?;
-    let options = exec_options(&args)?;
-    let mode = NetworkMode::from(args.net);
-    if mode == NetworkMode::None && (!args.publish.is_empty() || args.capture.is_some()) {
-        return Err(CliError::InvalidArgs(
-            "--publish and --capture need a network; drop --net none".to_owned(),
-        ));
-    }
-
-    let id = VmId::generate();
-    let name = args.name.clone().unwrap_or_else(|| VmName::for_id(&id));
-    let mut cmdline = KernelCmdline::new();
-    cmdline
-        .set(key::ROOT, "/dev/vda")?
-        .set(key::ROOT_FS, "ext4")?
-        .set(key::HOSTNAME, name.as_str())?;
-    let state_dir = StateDir(paths.vm_runtime_dir(&id));
-
+pub(crate) async fn run(args: RunArgs, json: bool) -> Result<ExitCode, CliError> {
+    let options = exec_options(&args.exec, args.command.clone())?;
+    let ephemeral = !args.detach || args.rm;
+    let spec = vm_spec(&args, ephemeral)?;
+    let mut daemon = connect().await?;
     let mut timings = Timings::start();
-    let addressing = GuestAddressing::default();
-    let network = host_network::start(&paths, &args, mode, addressing, &state_dir.0).await?;
-    if network.is_some() {
-        addressing.write_to(&mut cmdline)?;
-    }
-    let spec = LaunchSpec {
-        id,
-        cpus: args.cpus,
-        memory: args.mem,
-        kernel,
-        initramfs,
-        cmdline,
-        disks: vec![Disk {
-            path: disk,
-            format: DiskFormat::Raw,
-            read_only: true,
-        }],
-        network: network.as_ref().map(|network| network.attachment.clone()),
-        state_dir: state_dir.0.clone(),
-    };
 
-    let mut machine = driver.launch(spec).await?;
-    let mut agent = connect(machine.as_mut()).await?;
-    let hello = agent
-        .hello(HelloRequest {
-            protocol_version: PROTOCOL_VERSION,
-            host_version: env!("CARGO_PKG_VERSION").to_owned(),
+    let vm = daemon
+        .create_vm(CreateVmRequest { spec: Some(spec) })
+        .await
+        .map_err(CliError::daemon("create the VM"))?
+        .into_inner();
+
+    if args.detach {
+        let vm = start(&mut daemon, &vm).await?;
+        if json {
+            output::json(&VmView::from(&vm))?;
+        } else {
+            println!("{}", vm.name);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // While this call is open the daemon keeps the VM; if this process dies,
+    // the daemon removes it.
+    let hold = daemon
+        .hold(VmRef { vm: vm.id.clone() })
+        .await
+        .map_err(CliError::daemon("hold the VM"))?;
+    let vm = start(&mut daemon, &vm).await?;
+    timings.agent_ready(vm.boot_ms);
+
+    let outcome = match client::agent(&vm).await {
+        Ok(mut agent) => session::exec(&mut agent, options).await,
+        Err(err) => Err(err),
+    };
+    timings.command_done();
+    // Stopping an ephemeral VM removes it.
+    if let Err(status) = daemon
+        .stop_vm(StopVmRequest {
+            vm: vm.id.clone(),
+            force: false,
         })
         .await
-        .map_err(CliError::agent("answer the greeting"))?
-        .into_inner();
-    if hello.protocol_version != PROTOCOL_VERSION {
-        return Err(CliError::ProtocolMismatch {
-            agent: hello.protocol_version,
-            host: PROTOCOL_VERSION,
-        });
+    {
+        tracing::warn!(%status, "stopping the VM failed; the daemon removes it when this exits");
     }
-    timings.agent_ready(hello.uptime_ms);
-    tracing::info!(kernel = %hello.kernel_release, agent = %hello.agent_version, %name, "agent ready");
-
-    let outcome = session::exec(&mut agent, options).await;
-    timings.command_done();
-    shut_down(&mut agent, machine.as_mut()).await;
+    drop(hold);
     timings.stopped();
-    drop(network);
-    drop(state_dir);
 
     if args.timings {
         eprintln!("{timings}");
@@ -110,242 +78,77 @@ pub(crate) async fn run(args: RunArgs) -> Result<ExitCode, CliError> {
     outcome.map(session::GuestExit::exit_code)
 }
 
-#[cfg(target_os = "linux")]
-fn host_driver(paths: &Paths) -> Result<Box<dyn Driver>, CliError> {
-    let binary = paths.runtime_assets().join(fvm_driver_chv::BINARY_NAME);
-    require_files(&[&binary])?;
-    Ok(Box::new(fvm_driver_chv::CloudHypervisor::new(binary)))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn host_driver(_paths: &Paths) -> Result<Box<dyn Driver>, CliError> {
-    Err(CliError::Unsupported("running VMs"))
-}
-
-/// The host side of the guest's network.
-mod host_network {
-    use std::path::Path;
-
-    use fvm_core::network::{GuestAddressing, NetworkAttachment, NetworkMode};
-    use fvm_core::paths::Paths;
-
-    use crate::cli::RunArgs;
-    use crate::error::CliError;
-
-    /// Keeps the network backend running while alive.
-    #[derive(Debug)]
-    pub(super) struct HostNetwork {
-        pub(super) attachment: NetworkAttachment,
-        #[cfg(target_os = "linux")]
-        _passt: fvm_net::PasstNetwork,
-    }
-
-    /// Starts the backend for `mode`; `None` for a VM without network.
-    #[cfg(target_os = "linux")]
-    pub(super) async fn start(
-        paths: &Paths,
-        args: &RunArgs,
-        mode: NetworkMode,
-        addressing: GuestAddressing,
-        state_dir: &Path,
-    ) -> Result<Option<HostNetwork>, CliError> {
-        if mode == NetworkMode::None {
-            return Ok(None);
-        }
-        let passt =
-            fvm_net::Passt::locate(&paths.runtime_assets()).ok_or(CliError::PasstMissing)?;
-        let capture = args
-            .capture
-            .as_deref()
-            .map(std::path::absolute)
-            .transpose()?;
-        let spec = fvm_net::NetworkSpec {
-            mode,
-            addressing,
-            forwards: args.publish.clone(),
-            capture,
-            state_dir: state_dir.to_path_buf(),
-        };
-        let passt = passt.start(&spec).await?;
-        Ok(Some(HostNetwork {
-            attachment: passt.attachment().clone(),
-            _passt: passt,
-        }))
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub(super) async fn start(
-        _paths: &Paths,
-        _args: &RunArgs,
-        mode: NetworkMode,
-        _addressing: GuestAddressing,
-        _state_dir: &Path,
-    ) -> Result<Option<HostNetwork>, CliError> {
-        match mode {
-            NetworkMode::None => Ok(None),
-            _ => Err(CliError::Unsupported("guest networking")),
+/// Boots a created VM; a VM that fails to boot is removed if ephemeral.
+async fn start(daemon: &mut Daemon, vm: &api::Vm) -> Result<api::Vm, CliError> {
+    match daemon.start_vm(VmRef { vm: vm.id.clone() }).await {
+        Ok(response) => Ok(response.into_inner()),
+        Err(status) => {
+            if vm.spec.as_ref().is_some_and(|spec| spec.ephemeral) {
+                let _ = daemon
+                    .remove_vm(api::RemoveVmRequest {
+                        vm: vm.id.clone(),
+                        force: true,
+                    })
+                    .await;
+            }
+            Err(CliError::daemon("start the VM")(status))
         }
     }
 }
 
-/// Waits for the agent, failing early if the VM stops while booting.
-async fn connect(machine: &mut dyn Machine) -> Result<AgentClient<Channel>, CliError> {
-    let endpoint = machine.agent_endpoint().clone();
-    let logs = BootLogs {
-        vmm: machine.vmm_log().map(Path::to_path_buf),
-        console: machine.console_log().map(Path::to_path_buf),
+fn vm_spec(args: &RunArgs, ephemeral: bool) -> Result<api::VmSpec, CliError> {
+    let disk = match args.resources.disk {
+        Some(disk) => disk,
+        None if args.detach && !args.rm => DEFAULT_DETACHED_DISK,
+        None => ByteSize::from_bytes(0),
     };
-    let deadline = Instant::now() + AGENT_TIMEOUT;
-    tokio::select! {
-        connected = fvm_transport::host::connect(&endpoint, deadline) => match connected {
-            Ok(channel) => Ok(AgentClient::new(channel)),
-            Err(TransportError::Timeout(_)) => Err(CliError::AgentTimeout {
-                seconds: AGENT_TIMEOUT.as_secs(),
-                logs: logs.tail(),
-            }),
-            Err(err) => Err(err.into()),
-        },
-        exited = machine.wait() => {
-            exited?;
-            Err(CliError::BootFailed { logs: logs.tail() })
+    let mut spec = resource_spec(&args.resources)?;
+    spec.name = args
+        .name
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    spec.image.clone_from(&args.image);
+    spec.ephemeral = ephemeral;
+    spec.disk_bytes = disk.bytes();
+    Ok(spec)
+}
+
+fn resource_spec(resources: &ResourceArgs) -> Result<api::VmSpec, CliError> {
+    let mode = NetworkMode::from(resources.net);
+    let capture = resources
+        .capture
+        .as_deref()
+        .map(std::path::absolute)
+        .transpose()?
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    Ok(api::VmSpec {
+        cpus: resources.cpus,
+        memory_bytes: resources.mem.bytes(),
+        network: match mode {
+            NetworkMode::Nat => api::NetworkMode::Nat,
+            NetworkMode::Open => api::NetworkMode::Open,
+            NetworkMode::None => api::NetworkMode::None,
         }
-    }
-}
-
-/// Logs worth showing when a boot fails.
-#[derive(Debug)]
-struct BootLogs {
-    vmm: Option<PathBuf>,
-    console: Option<PathBuf>,
-}
-
-impl BootLogs {
-    /// The last lines of each non-empty log, labelled.
-    fn tail(&self) -> String {
-        let sections: Vec<_> = [("hypervisor", &self.vmm), ("console", &self.console)]
-            .into_iter()
-            .filter_map(|(label, path)| {
-                let text = std::fs::read_to_string(path.as_ref()?).ok()?;
-                let lines: Vec<_> = text
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                    .collect();
-                let tail = &lines[lines.len().saturating_sub(LOG_TAIL_LINES)..];
-                (!tail.is_empty()).then(|| format!("{label} log:\n  {}", tail.join("\n  ")))
+        .into(),
+        ports: resources
+            .publish
+            .iter()
+            .map(|port| api::PortForward {
+                protocol: match port.protocol {
+                    Protocol::Tcp => api::Protocol::Tcp,
+                    Protocol::Udp => api::Protocol::Udp,
+                }
+                .into(),
+                host_port: port.host.into(),
+                guest_port: port.guest.into(),
             })
-            .collect();
-        if sections.is_empty() {
-            "the hypervisor and console logs are empty".to_owned()
-        } else {
-            sections.join("\n")
-        }
-    }
-}
-
-/// Asks the guest to power off; kills the VM if it does not.
-async fn shut_down(agent: &mut AgentClient<Channel>, machine: &mut dyn Machine) {
-    match timeout(SHUTDOWN_REQUEST_TIMEOUT, agent.shutdown(ShutdownRequest {})).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(status)) => tracing::debug!(%status, "shutdown request failed"),
-        Err(_) => tracing::debug!("shutdown request timed out"),
-    }
-    match timeout(POWER_OFF_TIMEOUT, machine.wait()).await {
-        Ok(Ok(exit)) => tracing::debug!(?exit, "VM stopped"),
-        Ok(Err(err)) => tracing::warn!(%err, "waiting for the VM failed"),
-        Err(_) => {
-            tracing::warn!("the VM did not power off in time; killing it");
-            if let Err(err) = machine.kill().await {
-                tracing::warn!(%err, "killing the VM failed");
-            }
-        }
-    }
-}
-
-fn exec_options(args: &RunArgs) -> Result<ExecOptions, CliError> {
-    let tty = !args.no_tty && (args.tty || fvm_term::is_interactive());
-    let mut env = HashMap::new();
-    if tty {
-        // Let programs in the guest use what this terminal supports.
-        for var in ["TERM", "COLORTERM"] {
-            if let Ok(value) = std::env::var(var) {
-                env.insert(var.to_owned(), value);
-            }
-        }
-    }
-    for entry in &args.env {
-        let (key, value) = match entry.split_once('=') {
-            Some((key, value)) => (key.to_owned(), value.to_owned()),
-            None => {
-                let value =
-                    std::env::var(entry).map_err(|_| CliError::InvalidEnv(entry.clone()))?;
-                (entry.clone(), value)
-            }
-        };
-        if key.is_empty() {
-            return Err(CliError::InvalidEnv(entry.clone()));
-        }
-        env.insert(key, value);
-    }
-    Ok(ExecOptions {
-        argv: args.command.clone(),
-        env,
-        cwd: args.workdir.clone(),
-        tty,
+            .collect(),
+        capture_path: capture,
+        labels: parse_labels(&resources.labels)?,
+        ..Default::default()
     })
-}
-
-fn image_disk(paths: &Paths, image: &str) -> Result<PathBuf, CliError> {
-    let valid_name = !image.is_empty()
-        && !image.starts_with('.')
-        && image
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    let disk = paths.image_disk(image);
-    if valid_name && disk.is_file() {
-        return Ok(disk);
-    }
-    let available: Vec<_> = local_images(&paths.images())
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
-    let hint = if available.is_empty() {
-        "no images yet; build one with `cargo xtask image alpine`".to_owned()
-    } else {
-        format!("available: {}", available.join(", "))
-    };
-    Err(CliError::UnknownImage {
-        name: image.to_owned(),
-        hint,
-    })
-}
-
-fn require_files(files: &[&Path]) -> Result<(), CliError> {
-    let missing: Vec<_> = files
-        .iter()
-        .filter(|file| !file.is_file())
-        .map(|file| file.display().to_string())
-        .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(CliError::MissingAssets {
-            missing: missing.join(", "),
-        })
-    }
-}
-
-/// The VM's runtime directory, removed when the run ends however it ends.
-#[derive(Debug)]
-struct StateDir(PathBuf);
-
-impl Drop for StateDir {
-    fn drop(&mut self) {
-        if let Err(err) = std::fs::remove_dir_all(&self.0)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(dir = %self.0.display(), %err, "cannot remove the VM directory");
-        }
-    }
 }
 
 /// Wall-clock milestones of one run, for `--timings`.
@@ -353,7 +156,7 @@ impl Drop for StateDir {
 struct Timings {
     start: Instant,
     agent_ready: Option<Duration>,
-    guest_uptime: Option<Duration>,
+    boot: Option<Duration>,
     command_done: Option<Duration>,
     stopped: Option<Duration>,
 }
@@ -363,15 +166,15 @@ impl Timings {
         Self {
             start: Instant::now(),
             agent_ready: None,
-            guest_uptime: None,
+            boot: None,
             command_done: None,
             stopped: None,
         }
     }
 
-    fn agent_ready(&mut self, guest_uptime_ms: u64) {
+    fn agent_ready(&mut self, boot_ms: u64) {
         self.agent_ready = Some(self.start.elapsed());
-        self.guest_uptime = Some(Duration::from_millis(guest_uptime_ms));
+        self.boot = Some(Duration::from_millis(boot_ms));
     }
 
     fn command_done(&mut self) {
@@ -394,9 +197,9 @@ impl fmt::Display for Timings {
         };
         write!(
             f,
-            "timings: agent ready {} (guest uptime {}) | command {} | shutdown {} | total {}",
+            "timings: agent ready {} (boot {}) | command {} | shutdown {} | total {}",
             ms(self.agent_ready),
-            ms(self.guest_uptime),
+            ms(self.boot),
             ms(between(self.agent_ready, self.command_done)),
             ms(between(self.command_done, self.stopped)),
             ms(self.stopped),

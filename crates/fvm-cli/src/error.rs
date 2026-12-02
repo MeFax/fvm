@@ -1,6 +1,7 @@
 //! Errors the CLI reports, with hints, and their exit codes.
 
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use miette::Diagnostic;
@@ -22,51 +23,33 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Paths(#[from] fvm_core::paths::NoDataDir),
 
-    #[error("runtime assets are missing: {missing}")]
-    #[diagnostic(help("build them with `cargo xtask setup` in the fvm repository"))]
-    MissingAssets { missing: String },
-
-    #[error("there is no local image named `{name}`")]
-    #[diagnostic(help("{hint}"))]
-    UnknownImage { name: String, hint: String },
-
-    #[error("{0} is not supported on this host yet")]
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    Unsupported(&'static str),
-
     #[error("{0}")]
     InvalidArgs(String),
 
-    #[error("passt is not installed; fvm needs it for guest networking")]
-    #[diagnostic(help(
-        "install it with your package manager (apt/dnf/pacman install passt), or use --net none"
-    ))]
-    PasstMissing,
+    #[error("the fvm daemon did not start")]
+    #[diagnostic(help("see its log: {}", log.display()))]
+    DaemonUnavailable { log: PathBuf },
 
-    #[cfg(target_os = "linux")]
-    #[error("cannot start the guest network")]
-    Network(#[from] fvm_net::NetworkError),
+    #[error("the daemon speaks API v{daemon}, this fvm speaks v{cli}")]
+    #[diagnostic(help("restart it with `fvm daemon stop`; the next command starts the new one"))]
+    DaemonVersion { daemon: u32, cli: u32 },
 
-    #[error("invalid kernel command line")]
-    Cmdline(#[from] fvm_core::cmdline::InvalidParam),
+    #[error("cannot {action}: {message}")]
+    Daemon {
+        action: &'static str,
+        code: tonic::Code,
+        message: String,
+    },
 
-    #[error("cannot start the VM")]
-    Driver(#[from] fvm_core::driver::DriverError),
+    #[error("the daemon failed")]
+    DaemonRun(#[from] fvm_daemon::DaemonError),
 
-    #[error("the VM stopped before its agent came up")]
-    #[diagnostic(help("{logs}"))]
-    BootFailed { logs: String },
-
-    #[error("the agent did not come up within {seconds}s")]
-    #[diagnostic(help("{logs}"))]
-    AgentTimeout { seconds: u64, logs: String },
+    #[error("VM `{0}` is not running")]
+    #[diagnostic(help("start it with `fvm start {0}`"))]
+    NotRunning(String),
 
     #[error("cannot reach the agent in the VM")]
     Transport(#[from] fvm_transport::TransportError),
-
-    #[error("the agent speaks protocol v{agent}, this fvm speaks v{host}")]
-    #[diagnostic(help("rebuild the initramfs with `cargo xtask initramfs`"))]
-    ProtocolMismatch { agent: u32, host: u32 },
 
     #[error("the agent failed to {action}: {message}")]
     Agent {
@@ -86,6 +69,9 @@ pub(crate) enum CliError {
     Terminal(#[source] io::Error),
 
     #[error(transparent)]
+    Json(#[from] serde_json::Error),
+
+    #[error(transparent)]
     Io(#[from] io::Error),
 }
 
@@ -93,6 +79,15 @@ impl CliError {
     /// Wraps a failed agent call.
     pub(crate) fn agent(action: &'static str) -> impl FnOnce(tonic::Status) -> Self {
         move |status| Self::Agent {
+            action,
+            code: status.code(),
+            message: status.message().to_owned(),
+        }
+    }
+
+    /// Wraps a failed daemon call.
+    pub(crate) fn daemon(action: &'static str) -> impl FnOnce(tonic::Status) -> Self {
+        move |status| Self::Daemon {
             action,
             code: status.code(),
             message: status.message().to_owned(),

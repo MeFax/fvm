@@ -1,0 +1,178 @@
+//! VM management: `ls`, `start`, `stop`, `rm`, `logs`, `inspect`.
+
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fvm_core::resources::ByteSize;
+use fvm_proto::daemon::v1::{ListVmsRequest, RemoveVmRequest, StopVmRequest, Vm, VmRef};
+
+use crate::cli::{LsArgs, RmArgs, StopArgs, VmArg, VmsArgs};
+use crate::commands::{connect, parse_labels};
+use crate::error::CliError;
+use crate::output::{self, VmView};
+
+pub(crate) async fn list(args: LsArgs, json: bool) -> Result<ExitCode, CliError> {
+    let mut daemon = connect().await?;
+    let vms = daemon
+        .list_vms(ListVmsRequest {
+            labels: parse_labels(&args.labels)?,
+        })
+        .await
+        .map_err(CliError::daemon("list VMs"))?
+        .into_inner()
+        .vms;
+    let views: Vec<VmView> = vms.iter().map(VmView::from).collect();
+    if json {
+        output::json(&views)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let rows: Vec<Vec<String>> = views
+        .iter()
+        .map(|vm| {
+            vec![
+                vm.name.clone(),
+                vm.id.chars().take(6).collect(),
+                vm.state.to_owned(),
+                vm.image.clone(),
+                vm.cpus.to_string(),
+                ByteSize::from_bytes(vm.memory_bytes).to_string(),
+                vm.network.to_owned(),
+                vm.address.clone().unwrap_or_else(|| "-".to_owned()),
+                age(vm.created_unix),
+            ]
+        })
+        .collect();
+    output::table(
+        &[
+            "NAME", "ID", "STATE", "IMAGE", "CPUS", "MEM", "NET", "ADDRESS", "CREATED",
+        ],
+        &rows,
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) async fn start(args: VmsArgs, json: bool) -> Result<ExitCode, CliError> {
+    let mut daemon = connect().await?;
+    let mut started = Vec::new();
+    for vm in args.vms {
+        let vm = daemon
+            .start_vm(VmRef { vm })
+            .await
+            .map_err(CliError::daemon("start the VM"))?
+            .into_inner();
+        if !json {
+            println!("{}", vm.name);
+        }
+        started.push(vm);
+    }
+    print_json(json, &started)
+}
+
+pub(crate) async fn stop(args: StopArgs, json: bool) -> Result<ExitCode, CliError> {
+    let mut daemon = connect().await?;
+    let mut stopped = Vec::new();
+    for vm in args.vms {
+        let vm = daemon
+            .stop_vm(StopVmRequest {
+                vm,
+                force: args.force,
+            })
+            .await
+            .map_err(CliError::daemon("stop the VM"))?
+            .into_inner();
+        if !json {
+            println!("{}", vm.name);
+        }
+        stopped.push(vm);
+    }
+    print_json(json, &stopped)
+}
+
+pub(crate) async fn remove(args: RmArgs, json: bool) -> Result<ExitCode, CliError> {
+    let mut daemon = connect().await?;
+    let mut targets = args.vms;
+    if !args.labels.is_empty() {
+        let labelled = daemon
+            .list_vms(ListVmsRequest {
+                labels: parse_labels(&args.labels)?,
+            })
+            .await
+            .map_err(CliError::daemon("list VMs"))?
+            .into_inner()
+            .vms;
+        targets.extend(labelled.into_iter().map(|vm| vm.id));
+    }
+    let mut removed = Vec::new();
+    for vm in targets {
+        daemon
+            .remove_vm(RemoveVmRequest {
+                vm: vm.clone(),
+                force: args.force,
+            })
+            .await
+            .map_err(CliError::daemon("remove the VM"))?;
+        if !json {
+            println!("{vm}");
+        }
+        removed.push(vm);
+    }
+    if json {
+        output::json(&removed)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) async fn logs(args: VmArg) -> Result<ExitCode, CliError> {
+    let vm = get(&args.vm).await?;
+    match std::fs::read(&vm.console_log) {
+        Ok(log) => {
+            use std::io::Write;
+            std::io::stdout().write_all(&log)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("{} has no console log yet.", vm.name);
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+pub(crate) async fn inspect(args: VmArg) -> Result<ExitCode, CliError> {
+    let vm = get(&args.vm).await?;
+    output::json(&VmView::from(&vm))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) async fn get(vm: &str) -> Result<Vm, CliError> {
+    Ok(connect()
+        .await?
+        .get_vm(VmRef { vm: vm.to_owned() })
+        .await
+        .map_err(CliError::daemon("find the VM"))?
+        .into_inner())
+}
+
+fn print_json(json: bool, vms: &[Vm]) -> Result<ExitCode, CliError> {
+    if json {
+        let views: Vec<VmView> = vms.iter().map(VmView::from).collect();
+        output::json(&views)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// "5s ago", "3m ago", "2h ago", "4d ago".
+fn age(created_unix: i64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        });
+    let seconds = (now - created_unix).max(0);
+    match seconds {
+        s if s < 60 => format!("{s}s ago"),
+        s if s < 3600 => format!("{}m ago", s / 60),
+        s if s < 86_400 => format!("{}h ago", s / 3600),
+        s => format!("{}d ago", s / 86_400),
+    }
+}

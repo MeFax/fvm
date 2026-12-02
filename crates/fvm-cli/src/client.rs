@@ -1,0 +1,156 @@
+//! Connections to the daemon (started on demand) and to VM agents.
+
+use std::fs::OpenOptions;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+use fvm_core::driver::AgentEndpoint;
+use fvm_core::paths::Paths;
+use fvm_daemon::API_VERSION;
+use fvm_proto::agent::v1::agent_client::AgentClient;
+use fvm_proto::daemon::v1::daemon_client::DaemonClient;
+use fvm_proto::daemon::v1::{HelloRequest, ShutdownRequest, Vm};
+use hyper_util::rt::TokioIo;
+use tokio::net::UnixStream;
+use tokio::time::{Instant, sleep};
+use tonic::transport::{Channel, Endpoint, Uri};
+use tower::service_fn;
+
+use crate::error::CliError;
+
+pub(crate) type Daemon = DaemonClient<Channel>;
+pub(crate) type Agent = AgentClient<Channel>;
+
+/// How long a freshly spawned daemon may take to accept connections.
+const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a stopping daemon may take to release its socket.
+const DAEMON_STOP_TIMEOUT: Duration = Duration::from_secs(15);
+const POLL: Duration = Duration::from_millis(10);
+/// How long an agent of a running VM may take to answer.
+const AGENT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Connects to the daemon, starting it if needed. A daemon left over from
+/// another build is replaced when it runs no VMs.
+pub(crate) async fn daemon(paths: &Paths) -> Result<Daemon, CliError> {
+    let (client, stale) = connect_or_spawn(paths).await?;
+    if !stale {
+        return Ok(client);
+    }
+    tracing::info!("replacing an idle daemon from another build");
+    stop_daemon(client, paths).await?;
+    let (client, _) = connect_or_spawn(paths).await?;
+    Ok(client)
+}
+
+/// Connects only to an already running daemon.
+pub(crate) async fn running_daemon(paths: &Paths) -> Option<Daemon> {
+    connect(paths.daemon_socket()).await.ok()
+}
+
+/// Asks the daemon to stop and waits until it is gone.
+pub(crate) async fn stop_daemon(mut client: Daemon, paths: &Paths) -> Result<(), CliError> {
+    client
+        .shutdown(ShutdownRequest {})
+        .await
+        .map_err(CliError::daemon("shut down"))?;
+    drop(client);
+    let deadline = Instant::now() + DAEMON_STOP_TIMEOUT;
+    while connect(paths.daemon_socket()).await.is_ok() {
+        if Instant::now() > deadline {
+            return Err(CliError::DaemonUnavailable {
+                log: paths.daemon_log(),
+            });
+        }
+        sleep(POLL).await;
+    }
+    Ok(())
+}
+
+/// Returns the client and whether the daemon runs another build while idle.
+async fn connect_or_spawn(paths: &Paths) -> Result<(Daemon, bool), CliError> {
+    let socket = paths.daemon_socket();
+    let mut client = match connect(socket.clone()).await {
+        Ok(client) => client,
+        Err(_) => {
+            spawn_daemon(paths)?;
+            let deadline = Instant::now() + DAEMON_START_TIMEOUT;
+            loop {
+                match connect(socket.clone()).await {
+                    Ok(client) => break client,
+                    Err(_) if Instant::now() < deadline => sleep(POLL).await,
+                    Err(_) => {
+                        return Err(CliError::DaemonUnavailable {
+                            log: paths.daemon_log(),
+                        });
+                    }
+                }
+            }
+        }
+    };
+    let hello = client
+        .hello(HelloRequest {
+            api_version: API_VERSION,
+            client_version: env!("CARGO_PKG_VERSION").to_owned(),
+        })
+        .await
+        .map_err(CliError::daemon("answer the greeting"))?
+        .into_inner();
+    if hello.api_version != API_VERSION {
+        return Err(CliError::DaemonVersion {
+            daemon: hello.api_version,
+            cli: API_VERSION,
+        });
+    }
+    let other_build = hello.build != fvm_daemon::current_build();
+    if other_build && hello.running_vms > 0 {
+        tracing::warn!(
+            "the daemon runs another fvm build; restart it with `fvm daemon stop` once its VMs are done"
+        );
+    }
+    Ok((client, other_build && hello.running_vms == 0))
+}
+
+async fn connect(socket: PathBuf) -> Result<Daemon, tonic::transport::Error> {
+    let channel = Endpoint::from_static("http://fvmd")
+        .connect_with_connector(service_fn(move |_: Uri| {
+            let socket = socket.clone();
+            async move { UnixStream::connect(socket).await.map(TokioIo::new) }
+        }))
+        .await?;
+    Ok(DaemonClient::new(channel))
+}
+
+/// Starts `fvm daemon run` in the background, in its own process group so a
+/// Ctrl-C in this terminal does not reach it.
+fn spawn_daemon(paths: &Paths) -> Result<(), CliError> {
+    std::fs::create_dir_all(paths.data_dir())?;
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(paths.daemon_log())?;
+    let exe = std::env::current_exe()?;
+    tracing::debug!(exe = %exe.display(), "starting the daemon");
+    std::process::Command::new(exe)
+        .args(["daemon", "run"])
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .process_group(0)
+        .spawn()?;
+    Ok(())
+}
+
+/// Opens a channel to the agent of a running VM.
+pub(crate) async fn agent(vm: &Vm) -> Result<Agent, CliError> {
+    if vm.agent_socket.is_empty() {
+        return Err(CliError::NotRunning(vm.name.clone()));
+    }
+    let endpoint = AgentEndpoint::HybridVsock {
+        socket: PathBuf::from(&vm.agent_socket),
+        port: vm.agent_port,
+    };
+    let channel = fvm_transport::host::connect(&endpoint, Instant::now() + AGENT_TIMEOUT).await?;
+    Ok(AgentClient::new(channel))
+}

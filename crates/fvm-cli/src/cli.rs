@@ -15,17 +15,46 @@ pub(crate) struct Cli {
     #[arg(short, long, action = ArgAction::Count, global = true)]
     pub(crate) verbose: u8,
 
+    /// Machine-readable JSON output.
+    #[arg(long, global = true)]
+    pub(crate) json: bool,
+
     #[command(subcommand)]
     pub(crate) command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Boot a VM from an image and run a command in it; the VM is removed
-    /// when the command exits.
+    /// Boot a VM from an image and run a command in it. Without --detach the
+    /// VM is removed when the command exits.
     Run(RunArgs),
+    /// Open a shell in a running VM.
+    Shell(ShellArgs),
+    /// Run a command in a running VM.
+    Exec(ExecArgs),
+    /// Copy files between this machine and a VM: `fvm cp ./f vm:/tmp`,
+    /// `fvm cp vm:/etc/hosts .`
+    Cp(CpArgs),
+    /// List VMs.
+    #[command(visible_alias = "ps")]
+    Ls(LsArgs),
+    /// Start stopped VMs.
+    Start(VmsArgs),
+    /// Stop running VMs.
+    Stop(StopArgs),
+    /// Remove VMs and their disks.
+    Rm(RmArgs),
+    /// Show what changed in a VM's file system compared with its image.
+    Diff(VmArg),
+    /// Show a VM's console log.
+    Logs(VmArg),
+    /// Show everything fvm knows about a VM, as JSON.
+    Inspect(VmArg),
     /// List local images.
     Images,
+    /// Manage the background daemon.
+    #[command(subcommand)]
+    Daemon(DaemonCommand),
     /// Show version information.
     Version,
 }
@@ -47,6 +76,27 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) name: Option<VmName>,
 
+    /// Keep the VM running in the background and print its name.
+    #[arg(short, long)]
+    pub(crate) detach: bool,
+
+    /// With --detach: remove the VM when it stops.
+    #[arg(long, requires = "detach")]
+    pub(crate) rm: bool,
+
+    #[command(flatten)]
+    pub(crate) resources: ResourceArgs,
+
+    #[command(flatten)]
+    pub(crate) exec: ExecOptionsArgs,
+
+    /// Print boot and run timings to stderr when done.
+    #[arg(long)]
+    pub(crate) timings: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ResourceArgs {
     /// Number of virtual CPUs.
     #[arg(long, default_value_t = 2)]
     pub(crate) cpus: u32,
@@ -54,6 +104,11 @@ pub(crate) struct RunArgs {
     /// Guest memory, e.g. 512M or 2G.
     #[arg(long, default_value = "1G")]
     pub(crate) mem: ByteSize,
+
+    /// Persistent writable disk. Default: 8G for detached VMs, none (writes
+    /// stay in memory) for one-shot runs.
+    #[arg(long)]
+    pub(crate) disk: Option<ByteSize>,
 
     /// Network access.
     #[arg(long, value_enum, default_value_t = NetArg::Nat)]
@@ -67,6 +122,13 @@ pub(crate) struct RunArgs {
     #[arg(long, value_name = "FILE")]
     pub(crate) capture: Option<PathBuf>,
 
+    /// Attach a label (KEY=VALUE), e.g. to clean up VMs by owner. Repeatable.
+    #[arg(short, long = "label", value_name = "KEY=VALUE")]
+    pub(crate) labels: Vec<String>,
+}
+
+#[derive(Debug, Default, Args)]
+pub(crate) struct ExecOptionsArgs {
     /// Allocate a terminal. On by default when stdin and stdout are terminals.
     #[arg(short = 't', long, conflicts_with = "no_tty")]
     pub(crate) tty: bool,
@@ -82,10 +144,88 @@ pub(crate) struct RunArgs {
     /// Working directory inside the VM.
     #[arg(short, long)]
     pub(crate) workdir: Option<String>,
+}
 
-    /// Print boot and run timings to stderr when done.
-    #[arg(long)]
-    pub(crate) timings: bool,
+#[derive(Debug, Args)]
+pub(crate) struct ShellArgs {
+    /// VM name or id.
+    pub(crate) vm: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ExecArgs {
+    /// VM name or id.
+    pub(crate) vm: String,
+
+    /// Command and arguments.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+    pub(crate) command: Vec<String>,
+
+    #[command(flatten)]
+    pub(crate) exec: ExecOptionsArgs,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct CpArgs {
+    /// Source: a local path or VM:PATH.
+    pub(crate) source: String,
+    /// Destination directory: a local path or VM:PATH.
+    pub(crate) destination: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct LsArgs {
+    /// Only VMs with this label (KEY=VALUE). Repeatable.
+    #[arg(short, long = "label", value_name = "KEY=VALUE")]
+    pub(crate) labels: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct VmArg {
+    /// VM name or id.
+    pub(crate) vm: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct VmsArgs {
+    /// VM names or ids.
+    #[arg(required = true)]
+    pub(crate) vms: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct StopArgs {
+    /// VM names or ids.
+    #[arg(required = true)]
+    pub(crate) vms: Vec<String>,
+    /// Kill without asking the guest to power off.
+    #[arg(short, long)]
+    pub(crate) force: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct RmArgs {
+    /// VM names or ids.
+    #[arg(required_unless_present = "labels")]
+    pub(crate) vms: Vec<String>,
+    /// Stop running VMs first.
+    #[arg(short, long)]
+    pub(crate) force: bool,
+    /// Remove every VM with this label (KEY=VALUE). Repeatable.
+    #[arg(short, long = "label", value_name = "KEY=VALUE")]
+    pub(crate) labels: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum DaemonCommand {
+    /// Run the daemon in the foreground.
+    Run,
+    /// Start the daemon in the background, if it is not running.
+    Start,
+    /// Stop the daemon and every VM it runs.
+    Stop,
+    /// Show whether the daemon runs.
+    Status,
 }
 
 /// `--net` values.

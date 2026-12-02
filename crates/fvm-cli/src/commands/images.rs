@@ -5,20 +5,37 @@ use std::process::ExitCode;
 
 use fvm_core::paths::Paths;
 use fvm_core::resources::ByteSize;
+use serde::Serialize;
 
 use crate::error::CliError;
+use crate::output;
 
-pub(crate) fn list() -> Result<ExitCode, CliError> {
+#[derive(Serialize)]
+struct ImageView {
+    name: String,
+    size_bytes: u64,
+}
+
+pub(crate) fn list(json: bool) -> Result<ExitCode, CliError> {
     let paths = Paths::discover()?;
     let images = local_images(&paths.images());
-    if images.is_empty() {
-        eprintln!("No local images. Build one with `cargo xtask image <name>`.");
+    if json {
+        let views: Vec<ImageView> = images
+            .into_iter()
+            .map(|(name, size_bytes)| ImageView { name, size_bytes })
+            .collect();
+        output::json(&views)?;
         return Ok(ExitCode::SUCCESS);
     }
-    println!("{:<20} {:>8}", "NAME", "SIZE");
-    for (name, size) in images {
-        println!("{name:<20} {:>8}", ByteSize::from_bytes(size).to_string());
+    if images.is_empty() {
+        eprintln!("No local images. Get one with `fvm pull alpine`.");
+        return Ok(ExitCode::SUCCESS);
     }
+    let rows: Vec<Vec<String>> = images
+        .into_iter()
+        .map(|(name, size)| vec![name, ByteSize::from_bytes(size).to_string()])
+        .collect();
+    output::table(&["NAME", "SIZE"], &rows);
     Ok(ExitCode::SUCCESS)
 }
 

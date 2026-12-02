@@ -1,26 +1,84 @@
 //! One module per subcommand.
 
+mod cp;
+mod daemon;
+mod diff;
+mod exec;
 mod images;
 mod run;
+mod vm;
 
 use std::process::ExitCode;
 
-use crate::cli::Command;
-use crate::error::CliError;
+use fvm_core::paths::Paths;
+use serde::Serialize;
 
-pub(crate) async fn dispatch(command: Command) -> Result<ExitCode, CliError> {
+use crate::cli::Command;
+use crate::client;
+use crate::error::CliError;
+use crate::output;
+
+pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, CliError> {
     match command {
-        Command::Run(args) => run::run(args).await,
-        Command::Images => images::list(),
-        Command::Version => {
-            println!(
-                "{} {} (agent protocol v{}, {})",
-                fvm_core::brand::NAME,
-                env!("CARGO_PKG_VERSION"),
-                fvm_core::agent::PROTOCOL_VERSION,
-                std::env::consts::ARCH,
-            );
-            Ok(ExitCode::SUCCESS)
-        }
+        Command::Run(args) => run::run(args, json).await,
+        Command::Shell(args) => exec::shell(args).await,
+        Command::Exec(args) => exec::exec(args).await,
+        Command::Cp(args) => cp::cp(args, json).await,
+        Command::Ls(args) => vm::list(args, json).await,
+        Command::Start(args) => vm::start(args, json).await,
+        Command::Stop(args) => vm::stop(args, json).await,
+        Command::Rm(args) => vm::remove(args, json).await,
+        Command::Diff(args) => diff::diff(args, json).await,
+        Command::Logs(args) => vm::logs(args).await,
+        Command::Inspect(args) => vm::inspect(args).await,
+        Command::Images => images::list(json),
+        Command::Daemon(command) => daemon::daemon(command, json).await,
+        Command::Version => version(json),
     }
+}
+
+/// Connects to the daemon, starting it if needed.
+async fn connect() -> Result<client::Daemon, CliError> {
+    client::daemon(&Paths::discover()?).await
+}
+
+/// Parses `KEY=VALUE` labels.
+fn parse_labels(labels: &[String]) -> Result<std::collections::HashMap<String, String>, CliError> {
+    labels
+        .iter()
+        .map(|label| match label.split_once('=') {
+            Some((key, value)) if !key.is_empty() => Ok((key.to_owned(), value.to_owned())),
+            _ => Err(CliError::InvalidArgs(format!(
+                "invalid label `{label}`: use KEY=VALUE"
+            ))),
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+struct VersionView {
+    name: &'static str,
+    version: &'static str,
+    agent_protocol: u32,
+    daemon_api: u32,
+    arch: &'static str,
+}
+
+fn version(json: bool) -> Result<ExitCode, CliError> {
+    let view = VersionView {
+        name: fvm_core::brand::NAME,
+        version: env!("CARGO_PKG_VERSION"),
+        agent_protocol: fvm_core::agent::PROTOCOL_VERSION,
+        daemon_api: fvm_daemon::API_VERSION,
+        arch: std::env::consts::ARCH,
+    };
+    if json {
+        output::json(&view)?;
+    } else {
+        println!(
+            "{} {} (agent protocol v{}, daemon API v{}, {})",
+            view.name, view.version, view.agent_protocol, view.daemon_api, view.arch
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
