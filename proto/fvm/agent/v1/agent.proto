@@ -1,0 +1,102 @@
+syntax = "proto3";
+
+package fvm.agent.v1;
+
+// The guest agent runs as PID 1 inside every VM and is reached from the host
+// over vsock (Linux) or hvsock (Windows).
+//
+// Compatibility rules:
+// - New fields and messages are additive; an older peer ignores them.
+// - Anything that changes the meaning of an existing field bumps
+//   `protocol_version`, and the host refuses an agent it cannot speak to.
+// - The agent is untrusted from the host's point of view: code running as
+//   root in the guest can replace it. Hosts bound every size they accept.
+service Agent {
+  // Handshake. The host calls it first, before anything else.
+  rpc Hello(HelloRequest) returns (HelloResponse);
+
+  // Runs one process. The first request must carry `start`; later requests
+  // carry stdin, terminal resizes and signals. The response stream reports
+  // `started`, then output, and ends with exactly one `exited` event.
+  rpc Exec(stream ExecRequest) returns (stream ExecEvent);
+
+  // Flushes file systems and powers the VM off after replying.
+  rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+}
+
+message HelloRequest {
+  uint32 protocol_version = 1;
+  // Free-form host version, for logs only.
+  string host_version = 2;
+}
+
+message HelloResponse {
+  uint32 protocol_version = 1;
+  string agent_version = 2;
+  // Guest kernel release, as `uname -r` reports it.
+  string kernel_release = 3;
+  // Guest uptime when the request arrived; lets the host split boot time
+  // into "VMM start to kernel" and "kernel to agent ready".
+  uint64 uptime_ms = 4;
+  // Feature names the agent supports, e.g. "exec.tty".
+  repeated string capabilities = 5;
+}
+
+message ExecRequest {
+  oneof msg {
+    ExecStart start = 1;
+    // Bytes for the process's stdin (or the terminal, when `tty` is set).
+    bytes stdin = 2;
+    // Closes stdin. Ignored in tty mode, where the terminal stays open.
+    StdinClose stdin_close = 3;
+    TerminalSize resize = 4;
+    // A Linux signal number delivered to the process.
+    int32 signal = 5;
+  }
+}
+
+message ExecStart {
+  // Program and arguments. Empty means the default login shell.
+  repeated string argv = 1;
+  // Added on top of the agent's base environment; wins on conflict.
+  map<string, string> env = 2;
+  // Working directory; empty means the user's home.
+  string cwd = 3;
+  // Allocate a pseudo-terminal. stdout and stderr are then one stream.
+  bool tty = 4;
+  // Initial terminal size; required when `tty` is set.
+  TerminalSize size = 5;
+}
+
+message StdinClose {}
+
+message TerminalSize {
+  uint32 rows = 1;
+  uint32 cols = 2;
+}
+
+message ExecEvent {
+  oneof event {
+    Started started = 1;
+    bytes stdout = 2;
+    bytes stderr = 3;
+    Exited exited = 4;
+  }
+}
+
+message Started {
+  uint32 pid = 1;
+}
+
+message Exited {
+  oneof status {
+    // Normal exit with this code.
+    int32 code = 1;
+    // Killed by this signal number.
+    int32 signal = 2;
+  }
+}
+
+message ShutdownRequest {}
+
+message ShutdownResponse {}
