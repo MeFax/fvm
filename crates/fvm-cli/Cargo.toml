@@ -1,0 +1,32 @@
+[package]
+name = "fvm-cli"
+description = "The fvm command line interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fvm"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+fvm-core.workspace = true
+fvm-proto.workspace = true
+fvm-term.workspace = true
+fvm-transport.workspace = true
+miette.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "io-std", "sync", "time", "fs"] }
+tokio-stream.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fvm-driver-chv.workspace = true
+
+[lints]
+workspace = true
