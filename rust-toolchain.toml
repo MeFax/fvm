@@ -1,0 +1,6 @@
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+# The guest agent is a static musl binary.
+targets = ["x86_64-unknown-linux-musl"]
+profile = "minimal"

@@ -1,0 +1,6 @@
+# Sources are built inside Linux VMs and WSL; keep line endings LF everywhere.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.gz binary

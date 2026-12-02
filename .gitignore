@@ -1,0 +1,25 @@
+# Build output
+/target/
+debug/
+**/*.rs.bk
+*.pdb
+**/mutants.out*/
+rustc-ice-*.txt
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local environment and agent settings
+.env
+.env.*
+.claude/settings.local.json
+
+# Disk images and VM artifacts produced during development
+*.ext4
+*.erofs
+*.img
+*.cpio
+*.vhdx

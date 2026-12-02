@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+fvm-core = { path = "crates/fvm-core" }
+fvm-proto = { path = "crates/fvm-proto" }
+fvm-transport = { path = "crates/fvm-transport" }
+fvm-driver-chv = { path = "crates/fvm-driver-chv" }
+fvm-term = { path = "crates/fvm-term" }
+
+# Async and RPC
+tokio = "1.54"
+tokio-stream = "0.1.19"
+tokio-vsock = "0.7.3"
+tonic = "0.14.9"
+tonic-prost = "0.14.9"
+tonic-prost-build = "0.14.9"
+prost = "0.14.6"
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+tower = "0.5.3"
+async-trait = "0.1.92"
+futures = "0.3.34"
+
+# System
+rustix = "1.1.6"
+libc = "0.2"
+crossterm = "0.29.0"
+directories = "6.0.0"
+
+# CLI, errors, logging
+clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }
+miette = { version = "7.6.0", features = ["fancy"] }
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+# Data
+uuid = { version = "1.29.3", features = ["v4"] }
+
+# Build tooling (xtask)
+ureq = "3.5.2"
+sha2 = "0.11.3"
+hex = "0.4.3"
+flate2 = "1.1.11"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# The guest agent ships inside every initramfs; keep it small.
+[profile.release.package.fvm-agent]
+opt-level = "s"
