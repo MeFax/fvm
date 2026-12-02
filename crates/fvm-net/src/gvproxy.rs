@@ -364,6 +364,7 @@ mod tests {
             }
         };
         let _ = child.kill();
+        let _ = child.wait();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(&reply[28..32], &[10, 0, 2, 2], "the gateway answers");
         assert_eq!(&reply[0..6], &guest_mac, "to the guest");
