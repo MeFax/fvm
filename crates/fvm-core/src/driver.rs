@@ -75,6 +75,14 @@ pub enum AgentEndpoint {
         /// Guest vsock port.
         port: u32,
     },
+    /// A Hyper-V socket (`AF_HYPERV`) on Windows. A Linux guest's vsock port
+    /// appears to the host as a service GUID.
+    HvSocket {
+        /// Runtime id of the compute system, a GUID.
+        vm_id: String,
+        /// Service GUID standing for the agent's vsock port.
+        service_id: String,
+    },
 }
 
 /// How a machine ended.

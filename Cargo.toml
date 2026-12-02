@@ -39,6 +39,7 @@ rustix = "1.1.6"
 libc = "0.2"
 crossterm = "0.29.0"
 directories = "6.0.0"
+windows-sys = "0.61.2"
 
 # CLI, errors, logging
 clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }

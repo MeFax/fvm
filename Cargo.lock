@@ -888,6 +888,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fvm-driver-hcs"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "fvm-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fvm-image"
 version = "0.0.1"
 dependencies = [
