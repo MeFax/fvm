@@ -34,6 +34,19 @@ pub(crate) enum CliError {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     Unsupported(&'static str),
 
+    #[error("{0}")]
+    InvalidArgs(String),
+
+    #[error("passt is not installed; fvm needs it for guest networking")]
+    #[diagnostic(help(
+        "install it with your package manager (apt/dnf/pacman install passt), or use --net none"
+    ))]
+    PasstMissing,
+
+    #[cfg(target_os = "linux")]
+    #[error("cannot start the guest network")]
+    Network(#[from] fvm_net::NetworkError),
+
     #[error("invalid kernel command line")]
     Cmdline(#[from] fvm_core::cmdline::InvalidParam),
 

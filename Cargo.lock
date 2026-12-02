@@ -599,6 +599,7 @@ dependencies = [
  "clap",
  "fvm-core",
  "fvm-driver-chv",
+ "fvm-net",
  "fvm-proto",
  "fvm-term",
  "fvm-transport",
@@ -626,6 +627,16 @@ name = "fvm-driver-chv"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "fvm-core",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "fvm-net"
+version = "0.0.1"
+dependencies = [
  "fvm-core",
  "thiserror",
  "tokio",

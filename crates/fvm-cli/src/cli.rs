@@ -1,6 +1,9 @@
 //! Command line syntax.
 
-use clap::{ArgAction, Args, Parser, Subcommand};
+use std::path::PathBuf;
+
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use fvm_core::network::{NetworkMode, PortForward};
 use fvm_core::resources::ByteSize;
 use fvm_core::vm::VmName;
 
@@ -52,6 +55,18 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value = "1G")]
     pub(crate) mem: ByteSize,
 
+    /// Network access.
+    #[arg(long, value_enum, default_value_t = NetArg::Nat)]
+    pub(crate) net: NetArg,
+
+    /// Forward a host port into the VM. Repeatable.
+    #[arg(short = 'p', long = "publish", value_name = "HOST:GUEST[/udp]")]
+    pub(crate) publish: Vec<PortForward>,
+
+    /// Record the VM's network traffic to a pcap file.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) capture: Option<PathBuf>,
+
     /// Allocate a terminal. On by default when stdin and stdout are terminals.
     #[arg(short = 't', long, conflicts_with = "no_tty")]
     pub(crate) tty: bool,
@@ -71,4 +86,26 @@ pub(crate) struct RunArgs {
     /// Print boot and run timings to stderr when done.
     #[arg(long)]
     pub(crate) timings: bool,
+}
+
+/// `--net` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum NetArg {
+    /// Internet access; services on this machine's loopback stay hidden.
+    /// LAN addresses are not filtered yet.
+    Nat,
+    /// Internet access, and 10.0.2.2 reaches services on this machine.
+    Open,
+    /// No network interface at all.
+    None,
+}
+
+impl From<NetArg> for NetworkMode {
+    fn from(arg: NetArg) -> Self {
+        match arg {
+            NetArg::Nat => Self::Nat,
+            NetArg::Open => Self::Open,
+            NetArg::None => Self::None,
+        }
+    }
 }

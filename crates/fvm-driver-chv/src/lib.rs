@@ -13,6 +13,7 @@ use fvm_core::agent::VSOCK_PORT;
 use fvm_core::driver::{
     AgentEndpoint, DiskFormat, Driver, DriverError, LaunchSpec, Machine, MachineExit,
 };
+use fvm_core::network::NetworkAttachment;
 use tokio::process::{Child, Command};
 
 /// Guest CID of every VM. Each VM has its own vsock device, so the CID only
@@ -113,7 +114,29 @@ fn arguments(spec: &LaunchSpec) -> Result<Vec<OsString>, DriverError> {
     push("--initramfs", spec.initramfs.clone().into());
     push("--cmdline", cmdline.into());
     push("--cpus", format!("boot={}", spec.cpus).into());
-    push("--memory", format!("size={}M", spec.memory.mib()).into());
+    // vhost-user backends work directly on guest memory, so it must be shared.
+    let shared = if spec.network.is_some() {
+        ",shared=on"
+    } else {
+        ""
+    };
+    push(
+        "--memory",
+        format!("size={}M{shared}", spec.memory.mib()).into(),
+    );
+    match &spec.network {
+        None => {}
+        Some(NetworkAttachment::VhostUser { socket }) => {
+            let mut value = OsString::from("vhost_user=true,vhost_mode=client,");
+            value.push(key_path("socket", socket));
+            push("--net", value);
+        }
+        Some(other) => {
+            return Err(DriverError::InvalidSpec(format!(
+                "cloud-hypervisor cannot attach {other:?}"
+            )));
+        }
+    }
     for disk in &spec.disks {
         let image_type = match disk.format {
             DiskFormat::Raw => "raw",
@@ -205,6 +228,7 @@ mod tests {
                 format: DiskFormat::Raw,
                 read_only: true,
             }],
+            network: None,
             state_dir: "/run/vm".into(),
         }
     }
@@ -230,6 +254,21 @@ mod tests {
         let cmdline = value_of(&args, "--cmdline").expect("cmdline");
         assert!(cmdline.starts_with("console=ttyS0"));
         assert!(cmdline.ends_with("fvm.root=/dev/vda"));
+        assert_eq!(value_of(&args, "--net"), None);
+    }
+
+    #[test]
+    fn vhost_user_network_shares_guest_memory() {
+        let mut spec = spec();
+        spec.network = Some(NetworkAttachment::VhostUser {
+            socket: "/run/vm/net.sock".into(),
+        });
+        let args = arguments(&spec).expect("valid spec");
+        assert_eq!(value_of(&args, "--memory"), Some("size=1024M,shared=on"));
+        assert_eq!(
+            value_of(&args, "--net"),
+            Some("vhost_user=true,vhost_mode=client,socket=/run/vm/net.sock")
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::cmdline::KernelCmdline;
+use crate::network::NetworkAttachment;
 use crate::resources::ByteSize;
 use crate::vm::VmId;
 
@@ -33,6 +34,8 @@ pub struct LaunchSpec {
     pub cmdline: KernelCmdline,
     /// Disks in attach order; the guest sees the first one as the root disk.
     pub disks: Vec<Disk>,
+    /// Network device; `None` means the guest has no network interface.
+    pub network: Option<NetworkAttachment>,
     /// Private directory for sockets and logs. The driver creates it; the
     /// caller removes it once the machine is gone.
     pub state_dir: PathBuf,

@@ -9,6 +9,7 @@ use std::time::Duration;
 use fvm_core::agent::PROTOCOL_VERSION;
 use fvm_core::cmdline::{KernelCmdline, key};
 use fvm_core::driver::{Disk, DiskFormat, Driver, LaunchSpec, Machine};
+use fvm_core::network::{GuestAddressing, NetworkMode};
 use fvm_core::paths::{Paths, asset};
 use fvm_core::vm::{VmId, VmName};
 use fvm_proto::agent::v1::agent_client::AgentClient;
@@ -39,6 +40,12 @@ pub(crate) async fn run(args: RunArgs) -> Result<ExitCode, CliError> {
     require_files(&[&kernel, &initramfs])?;
     let disk = image_disk(&paths, &args.image)?;
     let options = exec_options(&args)?;
+    let mode = NetworkMode::from(args.net);
+    if mode == NetworkMode::None && (!args.publish.is_empty() || args.capture.is_some()) {
+        return Err(CliError::InvalidArgs(
+            "--publish and --capture need a network; drop --net none".to_owned(),
+        ));
+    }
 
     let id = VmId::generate();
     let name = args.name.clone().unwrap_or_else(|| VmName::for_id(&id));
@@ -48,6 +55,13 @@ pub(crate) async fn run(args: RunArgs) -> Result<ExitCode, CliError> {
         .set(key::ROOT_FS, "ext4")?
         .set(key::HOSTNAME, name.as_str())?;
     let state_dir = StateDir(paths.vm_runtime_dir(&id));
+
+    let mut timings = Timings::start();
+    let addressing = GuestAddressing::default();
+    let network = host_network::start(&paths, &args, mode, addressing, &state_dir.0).await?;
+    if network.is_some() {
+        addressing.write_to(&mut cmdline)?;
+    }
     let spec = LaunchSpec {
         id,
         cpus: args.cpus,
@@ -60,10 +74,10 @@ pub(crate) async fn run(args: RunArgs) -> Result<ExitCode, CliError> {
             format: DiskFormat::Raw,
             read_only: true,
         }],
+        network: network.as_ref().map(|network| network.attachment.clone()),
         state_dir: state_dir.0.clone(),
     };
 
-    let mut timings = Timings::start();
     let mut machine = driver.launch(spec).await?;
     let mut agent = connect(machine.as_mut()).await?;
     let hello = agent
@@ -87,6 +101,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<ExitCode, CliError> {
     timings.command_done();
     shut_down(&mut agent, machine.as_mut()).await;
     timings.stopped();
+    drop(network);
     drop(state_dir);
 
     if args.timings {
@@ -105,6 +120,72 @@ fn host_driver(paths: &Paths) -> Result<Box<dyn Driver>, CliError> {
 #[cfg(not(target_os = "linux"))]
 fn host_driver(_paths: &Paths) -> Result<Box<dyn Driver>, CliError> {
     Err(CliError::Unsupported("running VMs"))
+}
+
+/// The host side of the guest's network.
+mod host_network {
+    use std::path::Path;
+
+    use fvm_core::network::{GuestAddressing, NetworkAttachment, NetworkMode};
+    use fvm_core::paths::Paths;
+
+    use crate::cli::RunArgs;
+    use crate::error::CliError;
+
+    /// Keeps the network backend running while alive.
+    #[derive(Debug)]
+    pub(super) struct HostNetwork {
+        pub(super) attachment: NetworkAttachment,
+        #[cfg(target_os = "linux")]
+        _passt: fvm_net::PasstNetwork,
+    }
+
+    /// Starts the backend for `mode`; `None` for a VM without network.
+    #[cfg(target_os = "linux")]
+    pub(super) async fn start(
+        paths: &Paths,
+        args: &RunArgs,
+        mode: NetworkMode,
+        addressing: GuestAddressing,
+        state_dir: &Path,
+    ) -> Result<Option<HostNetwork>, CliError> {
+        if mode == NetworkMode::None {
+            return Ok(None);
+        }
+        let passt =
+            fvm_net::Passt::locate(&paths.runtime_assets()).ok_or(CliError::PasstMissing)?;
+        let capture = args
+            .capture
+            .as_deref()
+            .map(std::path::absolute)
+            .transpose()?;
+        let spec = fvm_net::NetworkSpec {
+            mode,
+            addressing,
+            forwards: args.publish.clone(),
+            capture,
+            state_dir: state_dir.to_path_buf(),
+        };
+        let passt = passt.start(&spec).await?;
+        Ok(Some(HostNetwork {
+            attachment: passt.attachment().clone(),
+            _passt: passt,
+        }))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) async fn start(
+        _paths: &Paths,
+        _args: &RunArgs,
+        mode: NetworkMode,
+        _addressing: GuestAddressing,
+        _state_dir: &Path,
+    ) -> Result<Option<HostNetwork>, CliError> {
+        match mode {
+            NetworkMode::None => Ok(None),
+            _ => Err(CliError::Unsupported("guest networking")),
+        }
+    }
 }
 
 /// Waits for the agent, failing early if the VM stops while booting.
