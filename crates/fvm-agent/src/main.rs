@@ -12,6 +12,8 @@
 //! debugging inside an existing guest.
 
 #[cfg(target_os = "linux")]
+mod account;
+#[cfg(target_os = "linux")]
 mod boot;
 #[cfg(target_os = "linux")]
 mod exec;

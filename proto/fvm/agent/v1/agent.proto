@@ -118,6 +118,10 @@ message ExecStart {
   bool tty = 4;
   // Initial terminal size; required when `tty` is set.
   TerminalSize size = 5;
+  // Account to run as: "NAME", "UID", "NAME:GROUP" or "UID:GID", looked up
+  // in the guest's /etc/passwd and /etc/group. Empty means root. Agents
+  // without the "exec.user" capability ignore it, so hosts must check.
+  string user = 6;
 }
 
 message StdinClose {}

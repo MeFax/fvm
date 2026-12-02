@@ -31,6 +31,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Status, Streaming};
 
+use crate::account::{self, Account};
 use crate::pty::{self, PtyMaster};
 
 /// Events queued per exec before output forwarding waits for the host.
@@ -62,7 +63,7 @@ pub(crate) async fn start(mut requests: Streaming<ExecRequest>) -> Result<EventS
             "the first exec request must be `start`",
         ));
     };
-    let spec = ProcessSpec::resolve(start);
+    let spec = ProcessSpec::resolve(start)?;
     let process = spawn(&spec).map_err(|err| spawn_status(&spec, &err))?;
     tracing::info!(pid = process.pid, program = %spec.program, tty = spec.tty.is_some(), "exec started");
 
@@ -81,11 +82,24 @@ struct ProcessSpec {
     env: HashMap<String, String>,
     cwd: String,
     tty: Option<rustix::termios::Winsize>,
+    /// Set when the process must give up root.
+    identity: Option<Identity>,
 }
 
 impl ProcessSpec {
-    fn resolve(start: ExecStart) -> Self {
-        let account = Account::root();
+    fn resolve(start: ExecStart) -> Result<Self, Status> {
+        let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+        let group = std::fs::read_to_string("/etc/group").unwrap_or_default();
+        let mut account =
+            account::resolve(&start.user, &passwd, &group).map_err(Status::invalid_argument)?;
+        if !Path::new(&account.shell).exists() {
+            account.shell = "/bin/sh".to_owned();
+        }
+        let identity = (!account.is_root()).then(|| Identity {
+            uid: account.uid,
+            gid: account.gid,
+            groups: account.groups.clone(),
+        });
         let (program, args, arg0) = match start.argv.split_first() {
             Some((program, args)) => (program.clone(), args.to_vec(), None),
             None => {
@@ -101,74 +115,89 @@ impl ProcessSpec {
             pty::winsize(size.rows, size.cols)
         });
 
-        let mut env = account.base_env();
+        let mut env = base_env(&account);
         if tty.is_some() {
             env.insert("TERM".to_owned(), "xterm-256color".to_owned());
         }
         env.extend(start.env);
 
-        let cwd = if start.cwd.is_empty() {
-            account.home
-        } else {
-            start.cwd
+        // A user created without a home directory starts in `/`.
+        let cwd = match start.cwd {
+            cwd if !cwd.is_empty() => cwd,
+            _ if Path::new(&account.home).is_dir() => account.home,
+            _ => "/".to_owned(),
         };
-        Self {
+        Ok(Self {
             program,
             args,
             arg0,
             env,
             cwd,
             tty,
-        }
+            identity,
+        })
     }
 }
 
-/// The account processes run as. Only root for now.
-#[derive(Debug)]
-struct Account {
-    name: String,
-    home: String,
-    shell: String,
+fn base_env(account: &Account) -> HashMap<String, String> {
+    [
+        (
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        ),
+        ("HOME", &account.home),
+        ("USER", &account.name),
+        ("LOGNAME", &account.name),
+        ("SHELL", &account.shell),
+        ("LANG", "C.UTF-8"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .collect()
 }
 
-impl Account {
-    fn root() -> Self {
-        let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-        let entry = passwd
-            .lines()
-            .map(|line| line.split(':').collect::<Vec<_>>())
-            .find(|fields| fields.len() == 7 && fields[2] == "0");
-        let (name, home, shell) = match entry {
-            Some(fields) => (fields[0], fields[5], fields[6]),
-            None => ("root", "/root", "/bin/sh"),
-        };
-        let shell = if Path::new(shell).exists() {
-            shell
-        } else {
-            "/bin/sh"
-        };
-        Self {
-            name: name.to_owned(),
-            home: home.to_owned(),
-            shell: shell.to_owned(),
-        }
-    }
+/// The ids a process switches to before exec.
+#[derive(Debug, Clone)]
+struct Identity {
+    uid: u32,
+    gid: u32,
+    groups: Vec<u32>,
+}
 
-    fn base_env(&self) -> HashMap<String, String> {
-        [
-            (
-                "PATH",
-                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            ),
-            ("HOME", &self.home),
-            ("USER", &self.name),
-            ("LOGNAME", &self.name),
-            ("SHELL", &self.shell),
-            ("LANG", "C.UTF-8"),
-        ]
-        .into_iter()
-        .map(|(key, value)| (key.to_owned(), value.to_owned()))
-        .collect()
+impl Identity {
+    /// Gives up root: groups first, then group id, then user id, so that
+    /// no step loses the right to take the next.
+    fn adopt(&self) -> io::Result<()> {
+        let check = |rc: libc::c_long| {
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        };
+        // SAFETY: raw system calls, async-signal-safe; after fork this thread
+        // is the whole process, so the per-thread semantics of the raw calls
+        // cover it. `groups` was allocated before fork.
+        unsafe {
+            check(libc::syscall(
+                libc::SYS_setgroups,
+                self.groups.len(),
+                self.groups.as_ptr(),
+            ))?;
+            check(libc::syscall(
+                libc::SYS_setresgid,
+                self.gid,
+                self.gid,
+                self.gid,
+            ))?;
+            check(libc::syscall(
+                libc::SYS_setresuid,
+                self.uid,
+                self.uid,
+                self.uid,
+            ))?;
+        }
+        Ok(())
     }
 }
 
@@ -206,6 +235,10 @@ fn spawn(spec: &ProcessSpec) -> io::Result<Process> {
     let process = match spec.tty {
         Some(size) => {
             let (master, slave) = pty::open(size)?;
+            if let Some(identity) = &spec.identity {
+                // The terminal belongs to the user, as after a login.
+                rustix::fs::fchown(&slave, Some(rustix::fs::Uid::from_raw(identity.uid)), None)?;
+            }
             command
                 .stdin(Stdio::from(slave.try_clone()?))
                 .stdout(Stdio::from(slave.try_clone()?))
@@ -213,6 +246,7 @@ fn spawn(spec: &ProcessSpec) -> io::Result<Process> {
             // SAFETY: runs between fork and exec and only makes
             // async-signal-safe system calls.
             unsafe { command.pre_exec(pty::become_session_leader) };
+            drop_root(&mut command, spec);
             let child = command.spawn()?;
             Process {
                 pid: child.id().unwrap_or_default(),
@@ -233,6 +267,7 @@ fn spawn(spec: &ProcessSpec) -> io::Result<Process> {
                     Ok(())
                 })
             };
+            drop_root(&mut command, spec);
             let mut child = command.spawn()?;
             let missing = || io::Error::other("child pipes were not created");
             let stdin = child.stdin.take();
@@ -253,6 +288,15 @@ fn spawn(spec: &ProcessSpec) -> io::Result<Process> {
     // `process` remain open in the agent.
     drop(command);
     Ok(process)
+}
+
+/// Makes the child give up root after its session is set up, when the
+/// spec names another account.
+fn drop_root(command: &mut Command, spec: &ProcessSpec) {
+    if let Some(identity) = spec.identity.clone() {
+        // SAFETY: `adopt` only makes raw system calls and allocates nothing.
+        unsafe { command.pre_exec(move || identity.adopt()) };
+    }
 }
 
 fn spawn_status(spec: &ProcessSpec, err: &io::Error) -> Status {

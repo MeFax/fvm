@@ -19,4 +19,6 @@ pub mod capability {
     pub const ROOT_OVERLAY: &str = "root.overlay";
     /// `CopyIn` and `CopyOut` are available.
     pub const FILES_COPY: &str = "files.copy";
+    /// `Exec` runs as the account named in `ExecStart.user`.
+    pub const EXEC_USER: &str = "exec.user";
 }

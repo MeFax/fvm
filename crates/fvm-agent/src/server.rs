@@ -91,6 +91,7 @@ impl Agent for AgentService {
         let mut capabilities = vec![
             capability::EXEC_TTY,
             capability::EXEC_SIGNAL,
+            capability::EXEC_USER,
             capability::FILES_COPY,
         ];
         if Path::new("/run/fvm/rw/upper").is_dir() {
