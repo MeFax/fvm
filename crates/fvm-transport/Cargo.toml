@@ -12,7 +12,7 @@ fvm-core.workspace = true
 futures.workspace = true
 hyper-util.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net", "io-util", "time"] }
+tokio = { workspace = true, features = ["net", "io-util", "time", "sync"] }
 tonic.workspace = true
 tower = { workspace = true, features = ["util"] }
 tracing.workspace = true

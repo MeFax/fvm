@@ -9,6 +9,7 @@ use std::io;
 
 use thiserror::Error;
 
+pub mod blocking;
 #[cfg(unix)]
 pub mod host;
 
