@@ -4,7 +4,7 @@
 //! modes and device nodes without root privileges, which unpacking into a
 //! directory as a normal user cannot.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use crate::ImageError;
@@ -50,7 +50,9 @@ pub fn blank(dest: &Path, bytes: u64) -> Result<(), ImageError> {
 }
 
 fn mkfs(args: &[&std::ffi::OsStr]) -> Result<(), ImageError> {
-    let tool = find_tool("mkfs.ext4");
+    let tool = fvm_core::host::find_program("mkfs.ext4").ok_or_else(|| {
+        ImageError::Tool("mkfs.ext4 is not installed (package e2fsprogs)".to_owned())
+    })?;
     let output = Command::new(&tool)
         .args(["-q", "-F"])
         .args(args)
@@ -64,15 +66,4 @@ fn mkfs(args: &[&std::ffi::OsStr]) -> Result<(), ImageError> {
             String::from_utf8_lossy(&output.stderr).trim()
         )))
     }
-}
-
-/// Finds a system tool on `PATH` or in the sbin directories, which are not
-/// always on an unprivileged user's `PATH`.
-pub fn find_tool(name: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .chain(["/usr/sbin", "/sbin"].map(PathBuf::from))
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| PathBuf::from(name))
 }

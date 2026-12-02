@@ -8,7 +8,6 @@
 
 #![cfg(unix)]
 
-use std::env;
 use std::ffi::OsString;
 use std::fs::File;
 use std::os::unix::fs::FileTypeExt;
@@ -86,17 +85,12 @@ impl Passt {
     /// Finds passt among fvm's runtime assets first, then on `PATH`.
     pub fn locate(runtime_assets: &Path) -> Option<Self> {
         let bundled = runtime_assets.join(Self::BINARY_NAME);
-        let on_path: Vec<PathBuf> = env::var_os("PATH")
-            .map(|path| {
-                env::split_paths(&path)
-                    .map(|dir| dir.join(Self::BINARY_NAME))
-                    .collect()
-            })
-            .unwrap_or_default();
-        std::iter::once(bundled)
-            .chain(on_path)
-            .find(|candidate| candidate.is_file())
-            .map(|binary| Self { binary })
+        let binary = if bundled.is_file() {
+            bundled
+        } else {
+            fvm_core::host::find_program(Self::BINARY_NAME)?
+        };
+        Some(Self { binary })
     }
 
     /// Starts passt for one VM and waits until its socket accepts the VMM.
