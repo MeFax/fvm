@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push makes older runs of the same branch pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler musl-tools e2fsprogs libarchive13t64
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p fvm-agent --all-targets --target x86_64-unknown-linux-musl -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
