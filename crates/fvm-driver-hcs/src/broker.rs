@@ -30,9 +30,9 @@ use fvm_proto::broker::v1::{
     Exited, HelloReply, HelloRequest, RunEvent, RunInput, Started, VmConfig as ApiConfig,
 };
 use fvm_windows::pipe::PipeInfo;
-use fvm_windows::security::{SecurityAttributes, Token};
+use fvm_windows::security::Token;
 use tokio::io::AsyncReadExt;
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::net::windows::named_pipe::ClientOptions;
 use tokio::sync::{mpsc, watch};
 use tonic::{Request, Response, Status, Streaming};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -48,11 +48,16 @@ pub const API_VERSION: u32 = 1;
 pub const PIPE: &str = r"\\.\pipe\fvm-broker";
 /// SYSTEM and administrators own the pipe; signed-in users may call it.
 const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
-/// SYSTEM, administrators and VM worker processes may open a console pipe.
-const CONSOLE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-83-0)";
-/// Guest parameters, as under Cloud Hypervisor: COM1 is ttyS0, and a panic
+/// How long the VM's console pipe may take to appear.
+const CONSOLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Guest parameters: COM1 is the console (one UART, as hcsshim sets it up);
+/// vsock must use the Hyper-V transport, so the virtio one, built into the
+/// same kernel for Cloud Hypervisor, may not claim it first; a panic
 /// reboots, which `StopOnReset` turns into a stop.
-const KERNEL_PARAMS: &str = "console=ttyS0 quiet panic=-1";
+const KERNEL_PARAMS: &str = concat!(
+    "console=ttyS0,115200 8250_core.nr_uarts=1 8250_core.skip_txen_test=1 ",
+    "initcall_blacklist=virtio_vsock_init quiet panic=-1",
+);
 /// How often the broker asks HCS whether a VM still runs.
 const POLL: Duration = Duration::from_millis(200);
 const MAX_DISKS: usize = 8;
@@ -283,14 +288,10 @@ async fn supervise(
     };
     let exited = |reason: String| Event::Exited(Exited { reason });
 
-    // The VM's worker connects to COM1's pipe as a client: listen first.
-    let console = match console_server(&vm.console_pipe) {
-        Ok(console) => console,
-        Err(err) => {
-            send(exited(format!("cannot create the console pipe: {err}"))).await;
-            return;
-        }
-    };
+    // The VM's worker creates COM1's pipe, as Hyper-V does for any COM
+    // port; connect as soon as it appears, to miss as little of the boot as
+    // possible.
+    tokio::spawn(relay_console(vm.console_pipe.clone(), events.clone()));
     let (id, document) = (vm.id.clone(), vm.document.clone());
     let paths: Vec<String> = vm.files.iter().map(|file| file.path.clone()).collect();
     let started = tokio::task::spawn_blocking(move || -> io::Result<(Arc<System>, String)> {
@@ -321,7 +322,6 @@ async fn supervise(
         }
     };
 
-    tokio::spawn(relay_console(console, events.clone()));
     let reason = loop {
         tokio::select! {
             changed = stop.changed() => {
@@ -362,21 +362,21 @@ async fn revoke(vm: &Prepared) {
     .await;
 }
 
-fn console_server(pipe: &str) -> io::Result<NamedPipeServer> {
-    let security = SecurityAttributes::from_sddl(CONSOLE_SDDL)?;
-    let mut options = ServerOptions::new();
-    options
-        .first_pipe_instance(true)
-        .reject_remote_clients(true);
-    // SAFETY: `security` is valid for the duration of the call.
-    unsafe { options.create_with_security_attributes_raw(pipe, security.as_ptr()) }
-}
-
-async fn relay_console(console: NamedPipeServer, events: mpsc::Sender<Result<RunEvent, Status>>) {
-    let mut console = console;
-    if console.connect().await.is_err() {
-        return;
-    }
+/// Copies COM1 into console events until the VM closes the pipe.
+async fn relay_console(pipe: String, events: mpsc::Sender<Result<RunEvent, Status>>) {
+    let deadline = tokio::time::Instant::now() + CONSOLE_TIMEOUT;
+    let mut console = loop {
+        match ClientOptions::new().open(&pipe) {
+            Ok(console) => break console,
+            Err(_) if tokio::time::Instant::now() < deadline && !events.is_closed() => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(err) => {
+                tracing::warn!(%pipe, %err, "no console");
+                return;
+            }
+        }
+    };
     let mut buf = vec![0u8; 16 * 1024];
     loop {
         match console.read(&mut buf).await {
