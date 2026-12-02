@@ -56,7 +56,7 @@ pub const KERNEL: Pinned = Pinned {
 pub const FVM_KERNEL: Pinned = Pinned {
     file: "vmlinux",
     url: "https://github.com/MeFax/fvm-images/releases/download/kernel-6.18.66/vmlinux",
-    sha256: "26ef459006de54301d777786f114c0c7cd6a481b7d70acabcf6dcf90bfd076c8",
+    sha256: "c12fe801763fffed4a3ac33b4ac494175b1e0c509c7dbbec7fccbb727c8b2f60",
     executable: false,
     replace: false,
 };
