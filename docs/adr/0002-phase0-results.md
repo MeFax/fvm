@@ -43,10 +43,11 @@ start-up and the first connection. The plan's target was under one second.
 - `mke2fs -d <tarball>` (e2fsprogs 1.47.1+ with libarchive) builds images
   without root; `mmdebstrap --mode=unshare` builds Ubuntu rootless in ~35 s.
 
+Networking was validated separately; see
+[0003](0003-guest-networking.md).
+
 ## Still open in phase 0
 
-- Networking with pasta (rootless), including the default "internet yes,
-  host and LAN no" policy.
 - Snapshot/restore timing in Cloud Hypervisor.
 - A real interactive session from Windows Terminal (raw mode and resize on a
   human-driven terminal; automated tests used `script(1)`).

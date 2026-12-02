@@ -6,6 +6,8 @@ Fast, hardware-isolated Linux VMs from the command line.
 fvm run ubuntu                      # a shell in a fresh VM, gone when you exit
 fvm run alpine -- uname -a          # one command, then the VM is removed
 echo hi | fvm run alpine -- tr a-z A-Z
+fvm run --net none ubuntu -- ./suspicious   # no network device at all
+fvm run -p 8080:80 --capture out.pcap ubuntu # publish a port, record traffic
 ```
 
 fvm boots a real virtual machine (KVM on Linux, Hyper-V on Windows later) for
@@ -44,6 +46,7 @@ See [docs/plan.md](docs/plan.md) for the full plan (Turkish) and
 | `fvm-proto` | gRPC code generated from [`proto/`](proto). |
 | `fvm-transport` | Agent channel: hybrid vsock (host), vsock listener (guest). |
 | `fvm-driver-chv` | Cloud Hypervisor driver. |
+| `fvm-net` | Guest networking: one rootless passt process per VM. |
 | `fvm-term` | Raw mode, terminal size, resize events. |
 | `fvm-agent` | Guest init and agent. |
 | `fvm-cli` | The `fvm` binary. |
