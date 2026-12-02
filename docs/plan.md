@@ -497,7 +497,7 @@ fvm/
 - [x] PTY testi: htop, vim, renkler, yeniden boyutlandırma (otomatik testle; insanlı Windows Terminal denemesi kaldı)
 - [x] Açılış süresi ölçümü (ilk `exec` dahil): tam `fvm run -- true` medyan 135 ms
 - [x] snapshot/restore süresi: `copyonwrite` geri yükleme 34-44 ms, root'suz (ADR 0004)
-- [x] Root'suz ağ: passt vhost-user; `nat`/`open`/`none`, port yönlendirme, pcap (ADR 0003). LAN filtresi Faz 1'e kaldı
+- [x] Root'suz ağ: passt vhost-user; `nat`/`open`/`none`, port yönlendirme, pcap (ADR 0003). LAN filtresi: seccomp ile (ADR 0008)
 - [x] Çıktı: ADR 0001 (mimari) + ADR 0002 (Faz 0 sonuçları); karar: devam
 
 ### Faz 1: Linux MVP

@@ -44,21 +44,14 @@ Each VM with networking gets its own `passt --vhost-user` process.
 | `--capture` | Valid pcap file |
 | Boot cost of the network device | About +80 to +100 ms to agent ready |
 
-## Known gap: LAN and host addresses are not filtered yet
+## LAN and host addresses (resolved)
 
-passt opens ordinary sockets as the user, so in `nat` mode the guest can
-reach anything the host can reach: hosts on the LAN, and services on the
-host itself through its LAN address when they listen on all interfaces.
-Only the loopback mapping is closed. The plan's default ("internet yes,
-host and LAN no") therefore holds only partly.
-
-Options for closing it, to decide in phase 1:
-
-1. Run passt inside a user and network namespace connected through pasta,
-   and enforce egress rules (RFC 1918, link-local, host addresses) with
-   nftables inside that namespace. Kernel-enforced, no passt changes.
-2. Our own user-mode network stack (smoltcp) with policy built in; also
-   needed later for domain allow-lists and for parity on Windows.
+passt opens ordinary sockets as the user, so on its own `nat` would let the
+guest reach anything the host can: hosts on the LAN, and services on the
+host through its LAN address. ADR 0008 closes this with a seccomp filter
+on passt that refuses internal destinations. Our own user-mode network
+stack remains an option for later needs such as domain allow-lists and
+parity on Windows.
 
 ## Consequences
 
