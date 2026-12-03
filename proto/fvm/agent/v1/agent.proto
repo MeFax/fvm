@@ -52,7 +52,18 @@ service Agent {
 
   // Mounts a folder the host shares at `target`, creating it if missing.
   rpc Mount(MountRequest) returns (MountResponse);
+
+  // Freezes the writable file system so the host can copy its disk
+  // consistently, or thaws it. A freeze thaws by itself after a minute.
+  rpc Freeze(FreezeRequest) returns (FreezeResponse);
 }
+
+message FreezeRequest {
+  // True to freeze, false to thaw.
+  bool freeze = 1;
+}
+
+message FreezeResponse {}
 
 message MountRequest {
   enum Kind {

@@ -57,6 +57,14 @@ pub(crate) enum Command {
     /// Change a VM's CPUs, memory, disk, policies or labels:
     /// `fvm set lab --mem 8G --disk 40G`.
     Set(SetArgs),
+    /// Take a snapshot of a VM's disk (`fvm snapshot lab clean`), list them
+    /// (`fvm snapshot lab`), or remove one (`--rm`).
+    Snapshot(SnapshotArgs),
+    /// Put a snapshot back as a stopped VM's disk: `fvm restore lab clean`.
+    Restore(RestoreArgs),
+    /// Create a VM from a copy of another's disk, or of one of its
+    /// snapshots: `fvm fork lab lab2`.
+    Fork(ForkArgs),
     /// Start stopped VMs.
     Start(VmsArgs),
     /// Stop running VMs.
@@ -252,6 +260,39 @@ pub(crate) struct CpArgs {
     /// Destination: a local path or VM:PATH. An existing directory, or a
     /// path ending in `/`, receives the copy; any other path becomes it.
     pub(crate) destination: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct SnapshotArgs {
+    /// VM name or id.
+    pub(crate) vm: String,
+    /// Snapshot name; without one, list the VM's snapshots.
+    pub(crate) name: Option<String>,
+    /// Remove the named snapshot.
+    #[arg(long, requires = "name")]
+    pub(crate) rm: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct RestoreArgs {
+    /// VM name or id; it must be stopped.
+    pub(crate) vm: String,
+    /// Snapshot name.
+    pub(crate) name: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ForkArgs {
+    /// VM to copy.
+    pub(crate) vm: String,
+    /// Name of the new VM; generated when left out.
+    pub(crate) name: Option<String>,
+    /// Copy this snapshot instead of the current disk.
+    #[arg(long, value_name = "SNAPSHOT")]
+    pub(crate) from: Option<String>,
+    /// Start the new VM right away.
+    #[arg(long)]
+    pub(crate) start: bool,
 }
 
 #[derive(Debug, Args)]

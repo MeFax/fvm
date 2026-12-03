@@ -40,6 +40,46 @@ service Daemon {
   // running VM apply at its next start; the disk only grows, and only while
   // the VM is stopped.
   rpc UpdateVm(UpdateVmRequest) returns (Vm);
+
+  // Copies a VM's writable disk under a name. A running VM's file system
+  // is frozen for the copy.
+  rpc CreateSnapshot(SnapshotRequest) returns (Snapshot);
+  rpc ListSnapshots(VmRef) returns (ListSnapshotsResponse);
+  // Puts a snapshot back as the disk of a stopped VM.
+  rpc RestoreSnapshot(SnapshotRequest) returns (Vm);
+  rpc RemoveSnapshot(SnapshotRequest) returns (RemoveSnapshotResponse);
+  // Creates a VM with a copy of another's disk, or of one of its
+  // snapshots. It gets its own machine id and SSH host keys at first boot;
+  // published ports, agent forwards and captures stay with the source.
+  rpc ForkVm(ForkVmRequest) returns (Vm);
+}
+
+message SnapshotRequest {
+  string vm = 1;
+  string name = 2;
+}
+
+message Snapshot {
+  string name = 1;
+  int64 created_unix = 2;
+  // Size of the disk it holds.
+  uint64 disk_bytes = 3;
+  // Space the copy takes on this machine.
+  uint64 stored_bytes = 4;
+}
+
+message ListSnapshotsResponse {
+  repeated Snapshot snapshots = 1;
+}
+
+message RemoveSnapshotResponse {}
+
+message ForkVmRequest {
+  string vm = 1;
+  // Name of the new VM; empty: generated.
+  string name = 2;
+  // Fork this snapshot instead of the current disk.
+  string snapshot = 3;
 }
 
 message UpdateVmRequest {

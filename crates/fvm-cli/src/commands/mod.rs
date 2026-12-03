@@ -11,6 +11,7 @@ mod run;
 #[cfg(windows)]
 mod service;
 mod setup;
+mod snapshot;
 mod ssh;
 mod update;
 mod vm;
@@ -36,6 +37,9 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::SshConfig(args) => ssh::ssh_config(args, json).await,
         Command::Ls(args) => vm::list(args, json).await,
         Command::Set(args) => vm::set(args, json).await,
+        Command::Snapshot(args) => snapshot::snapshot(args, json).await,
+        Command::Restore(args) => snapshot::restore(args, json).await,
+        Command::Fork(args) => snapshot::fork(args, json).await,
         Command::Start(args) => vm::start(args, json).await,
         Command::Stop(args) => vm::stop(args, json).await,
         Command::Rm(args) => vm::remove(args, json).await,

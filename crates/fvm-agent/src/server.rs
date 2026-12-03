@@ -9,9 +9,9 @@ use fvm_core::brand;
 use fvm_proto::agent::v1::agent_server::{Agent, AgentServer};
 use fvm_proto::agent::v1::{
     ActivityRequest, ActivityResponse, Chunk, CopyInRequest, CopyInResponse, CopyOutRequest,
-    DiffEntry, DiffRequest, EnsureAccountRequest, EnsureAccountResponse, ExecRequest, HelloRequest,
-    HelloResponse, MountRequest, MountResponse, ShutdownRequest, ShutdownResponse, TunnelRequest,
-    copy_in_request,
+    DiffEntry, DiffRequest, EnsureAccountRequest, EnsureAccountResponse, ExecRequest,
+    FreezeRequest, FreezeResponse, HelloRequest, HelloResponse, MountRequest, MountResponse,
+    ShutdownRequest, ShutdownResponse, TunnelRequest, copy_in_request,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -101,6 +101,7 @@ impl Agent for AgentService {
             capability::ACTIVITY,
             capability::TUNNEL,
             capability::MOUNT,
+            capability::FREEZE,
         ];
         if Path::new("/run/fvm/rw/upper").is_dir() {
             capabilities.push(capability::ROOT_OVERLAY);
@@ -217,6 +218,24 @@ impl Agent for AgentService {
             })?;
         tracing::info!(%target, "share mounted");
         Ok(Response::new(MountResponse {}))
+    }
+
+    async fn freeze(
+        &self,
+        request: Request<FreezeRequest>,
+    ) -> Result<Response<FreezeResponse>, Status> {
+        let freeze = request.into_inner().freeze;
+        tokio::task::spawn_blocking(move || {
+            if freeze {
+                crate::snapshot::freeze()
+            } else {
+                crate::snapshot::thaw()
+            }
+        })
+        .await
+        .map_err(|err| Status::internal(err.to_string()))?
+        .map_err(|err| Status::failed_precondition(err.to_string()))?;
+        Ok(Response::new(FreezeResponse {}))
     }
 
     type TunnelStream = crate::tunnel::DataStream;

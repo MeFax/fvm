@@ -111,6 +111,7 @@ mod tests {
             boot_ms: 0,
             error: String::new(),
             stopped_on_purpose: false,
+            reidentify: false,
         };
         store.save(&record).expect("save");
         let loaded = store.load_all();

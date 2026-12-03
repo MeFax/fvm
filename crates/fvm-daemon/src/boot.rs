@@ -209,6 +209,11 @@ pub(crate) async fn boot(
         .and_then(|c| c.set(key::ROOT_FS, "ext4"))
         .and_then(|c| c.set(key::HOSTNAME, &record.name))
         .map_err(|err| DaemonError::InvalidSpec(err.to_string()))?;
+    if record.reidentify {
+        cmdline
+            .set(key::REIDENTIFY, "1")
+            .map_err(|err| DaemonError::InvalidSpec(err.to_string()))?;
+    }
     let mut disks = vec![Disk {
         path: image,
         format: DiskFormat::Raw,

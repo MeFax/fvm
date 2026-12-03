@@ -6,8 +6,10 @@
 //! Hypervisor, or a dynamic VHD ([`vhd::DynamicVhd`]) for Hyper-V, which
 //! attaches nothing else.
 
+mod copy;
 pub mod ext4;
 mod sink;
 pub mod vhd;
 
+pub use crate::copy::copy_disk;
 pub use crate::sink::{MemoryDisk, RawFile, Sink};

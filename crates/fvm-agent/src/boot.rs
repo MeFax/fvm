@@ -21,6 +21,8 @@ pub(crate) struct BootParams {
     pub(crate) network: Option<Ipv4Config>,
     /// The VM has no network device: bridge a TAP device over vsock.
     pub(crate) net_over_vsock: bool,
+    /// First boot of a fork: new machine id and SSH host keys.
+    pub(crate) reidentify: bool,
 }
 
 impl BootParams {
@@ -32,6 +34,7 @@ impl BootParams {
             rw: None,
             network: None,
             net_over_vsock: false,
+            reidentify: false,
         };
         let (mut cidr, mut gateway, mut dns) = (None, None, None);
         for (name, value) in cmdline::parse(cmdline) {
@@ -44,6 +47,7 @@ impl BootParams {
                 key::GATEWAY => gateway = value.parse::<Ipv4Addr>().ok(),
                 key::DNS => dns = value.parse::<Ipv4Addr>().ok(),
                 key::NET => params.net_over_vsock = value == "vsock",
+                key::REIDENTIFY => params.reidentify = value == "1",
                 _ => {}
             }
         }

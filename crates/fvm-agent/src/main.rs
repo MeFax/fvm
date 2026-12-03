@@ -34,6 +34,8 @@ mod server;
 #[cfg(target_os = "linux")]
 mod shares;
 #[cfg(target_os = "linux")]
+mod snapshot;
+#[cfg(target_os = "linux")]
 mod tap;
 #[cfg(target_os = "linux")]
 mod tunnel;

@@ -29,6 +29,8 @@ pub mod capability {
     pub const TUNNEL: &str = "tunnel";
     /// `Mount` mounts shared folders.
     pub const MOUNT: &str = "mount";
+    /// `Freeze` freezes and thaws the writable file system.
+    pub const FREEZE: &str = "freeze";
 }
 
 /// vsock port where the agent takes the host's network frames when the VM

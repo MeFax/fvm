@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use fvm_proto::daemon::v1::daemon_server::Daemon;
 use fvm_proto::daemon::v1::{
-    CreateVmRequest, HelloRequest, HelloResponse, HoldEvent, ListVmsRequest, ListVmsResponse,
-    PortRequest, RemoveVmRequest, RemoveVmResponse, ShutdownRequest, ShutdownResponse,
-    StopVmRequest, UpdateVmRequest, Vm, VmRef,
+    CreateVmRequest, ForkVmRequest, HelloRequest, HelloResponse, HoldEvent, ListSnapshotsResponse,
+    ListVmsRequest, ListVmsResponse, PortRequest, RemoveSnapshotResponse, RemoveVmRequest,
+    RemoveVmResponse, ShutdownRequest, ShutdownResponse, Snapshot, SnapshotRequest, StopVmRequest,
+    UpdateVmRequest, Vm, VmRef,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
@@ -102,6 +103,55 @@ impl Daemon for DaemonService {
             }
         });
         Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    async fn create_snapshot(
+        &self,
+        request: Request<SnapshotRequest>,
+    ) -> Result<Response<Snapshot>, Status> {
+        let request = request.into_inner();
+        Ok(Response::new(
+            self.manager.snapshot(&request.vm, &request.name).await?,
+        ))
+    }
+
+    async fn list_snapshots(
+        &self,
+        request: Request<VmRef>,
+    ) -> Result<Response<ListSnapshotsResponse>, Status> {
+        Ok(Response::new(ListSnapshotsResponse {
+            snapshots: self.manager.snapshots(&request.into_inner().vm).await?,
+        }))
+    }
+
+    async fn restore_snapshot(
+        &self,
+        request: Request<SnapshotRequest>,
+    ) -> Result<Response<Vm>, Status> {
+        let request = request.into_inner();
+        Ok(Response::new(
+            self.manager.restore(&request.vm, &request.name).await?,
+        ))
+    }
+
+    async fn remove_snapshot(
+        &self,
+        request: Request<SnapshotRequest>,
+    ) -> Result<Response<RemoveSnapshotResponse>, Status> {
+        let request = request.into_inner();
+        self.manager
+            .remove_snapshot(&request.vm, &request.name)
+            .await?;
+        Ok(Response::new(RemoveSnapshotResponse {}))
+    }
+
+    async fn fork_vm(&self, request: Request<ForkVmRequest>) -> Result<Response<Vm>, Status> {
+        let request = request.into_inner();
+        Ok(Response::new(
+            self.manager
+                .fork(&request.vm, &request.name, &request.snapshot)
+                .await?,
+        ))
     }
 
     async fn update_vm(&self, request: Request<UpdateVmRequest>) -> Result<Response<Vm>, Status> {

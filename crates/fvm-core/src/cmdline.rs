@@ -31,6 +31,9 @@ pub mod key {
     /// `vsock` makes the agent bridge a TAP device to
     /// [`crate::agent::NET_VSOCK_PORT`].
     pub const NET: &str = "net";
+    /// `1` on the first boot of a fork: give the guest a machine id and SSH
+    /// host keys of its own instead of its source's.
+    pub const REIDENTIFY: &str = "reidentify";
 }
 
 /// A kernel command line under construction.

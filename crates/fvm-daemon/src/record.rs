@@ -126,6 +126,10 @@ pub(crate) struct VmRecord {
     /// policy does not bring it back.
     #[serde(default)]
     pub(crate) stopped_on_purpose: bool,
+    /// A fork that has not booted yet: its first boot gives it a machine id
+    /// and SSH host keys of its own.
+    #[serde(default)]
+    pub(crate) reidentify: bool,
 }
 
 impl VmRecord {

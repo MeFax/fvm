@@ -12,6 +12,7 @@ mod error;
 mod manager;
 mod record;
 mod service;
+mod snapshots;
 mod store;
 mod tunnels;
 

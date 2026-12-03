@@ -14,7 +14,7 @@ use fvm_core::driver::{AgentEndpoint, DriverError, Machine, MachineExit};
 use fvm_core::paths::Paths;
 use fvm_core::vm::{VmId, VmName};
 use fvm_proto::agent::v1::agent_client::AgentClient;
-use fvm_proto::agent::v1::{ActivityRequest, ShutdownRequest};
+use fvm_proto::agent::v1::{ActivityRequest, FreezeRequest, ShutdownRequest};
 use fvm_proto::daemon::v1 as api;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, timeout};
@@ -22,6 +22,7 @@ use tokio::time::{Instant, timeout};
 use crate::boot::{self, BootEnv, NetworkHandle, RW_DISK, ShareServer};
 use crate::error::DaemonError;
 use crate::record::{Live, Restart, Spec, State, VmRecord};
+use crate::snapshots::{self, Meta};
 use crate::store::{self, Store};
 use crate::tunnels::Tunnels;
 
@@ -155,6 +156,7 @@ impl Manager {
             boot_ms: 0,
             error: String::new(),
             stopped_on_purpose: false,
+            reidentify: false,
         };
         let created = self.persist_new(&record).await;
         if let Err(err) = created {
@@ -224,6 +226,8 @@ impl Manager {
         state.record.state = State::Running;
         state.record.started_unix = now_unix();
         state.record.boot_ms = booted.boot_ms;
+        // The fork has its own identity now.
+        state.record.reidentify = false;
         self.store.save(&state.record)?;
         tracing::info!(vm = %state.record.name, boot_ms = booted.boot_ms, "running");
 
@@ -457,6 +461,189 @@ impl Manager {
         self.store.save(&state.record)?;
         tracing::info!(vm = %state.record.name, "updated");
         Ok(self.describe(&state.record, &live_of(&state)))
+    }
+
+    /// Copies the VM's writable disk as snapshot `name`.
+    pub(crate) async fn snapshot(
+        &self,
+        reference: &str,
+        name: &str,
+    ) -> Result<api::Snapshot, DaemonError> {
+        valid_snapshot_name(name)?;
+        let slot = self.resolve(reference)?;
+        let state = slot.state.lock().await;
+        let dir = snapshots::dir(&self.store.vm_dir(&state.record.id), name);
+        if dir.exists() {
+            return Err(DaemonError::InvalidSpec(format!(
+                "snapshot `{name}` exists; remove it first"
+            )));
+        }
+        std::fs::create_dir_all(&dir)?;
+        let meta = Meta {
+            created_unix: now_unix(),
+            disk_bytes: state.record.spec.disk_bytes,
+        };
+        let taken = async {
+            self.copy_disk_of(&state, &snapshots::disk(&dir)).await?;
+            snapshots::write_meta(&dir, &meta)?;
+            Ok::<_, DaemonError>(())
+        };
+        if let Err(err) = taken.await {
+            store::remove_dir(&dir);
+            return Err(err);
+        }
+        tracing::info!(vm = %state.record.name, snapshot = name, "snapshot taken");
+        Ok(snapshots::describe(name, &dir, &meta))
+    }
+
+    pub(crate) async fn snapshots(
+        &self,
+        reference: &str,
+    ) -> Result<Vec<api::Snapshot>, DaemonError> {
+        let slot = self.resolve(reference)?;
+        let state = slot.state.lock().await;
+        Ok(snapshots::list(&self.store.vm_dir(&state.record.id)))
+    }
+
+    /// Makes snapshot `name` the disk of the stopped VM again.
+    pub(crate) async fn restore(
+        &self,
+        reference: &str,
+        name: &str,
+    ) -> Result<api::Vm, DaemonError> {
+        valid_snapshot_name(name)?;
+        let slot = self.resolve(reference)?;
+        let mut state = slot.state.lock().await;
+        if state.record.state.is_active() {
+            return Err(DaemonError::InvalidSpec(
+                "stop the VM to restore a snapshot".to_owned(),
+            ));
+        }
+        let vm_dir = self.store.vm_dir(&state.record.id);
+        let dir = snapshots::dir(&vm_dir, name);
+        let meta = snapshots::read_meta(&dir).map_err(|_| no_snapshot(name))?;
+        copy_disk(snapshots::disk(&dir), vm_dir.join(RW_DISK)).await?;
+        state.record.spec.disk_bytes = meta.disk_bytes;
+        self.store.save(&state.record)?;
+        tracing::info!(vm = %state.record.name, snapshot = name, "snapshot restored");
+        Ok(self.describe(&state.record, &live_of(&state)))
+    }
+
+    pub(crate) async fn remove_snapshot(
+        &self,
+        reference: &str,
+        name: &str,
+    ) -> Result<(), DaemonError> {
+        valid_snapshot_name(name)?;
+        let slot = self.resolve(reference)?;
+        let state = slot.state.lock().await;
+        let dir = snapshots::dir(&self.store.vm_dir(&state.record.id), name);
+        if snapshots::read_meta(&dir).is_err() {
+            return Err(no_snapshot(name));
+        }
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// Creates a VM with a copy of `reference`'s disk, or of its snapshot
+    /// `snapshot`. Host ports, forwards and captures stay with the source;
+    /// the fork renews its machine id and SSH host keys at first boot.
+    pub(crate) async fn fork(
+        &self,
+        reference: &str,
+        name: &str,
+        snapshot: &str,
+    ) -> Result<api::Vm, DaemonError> {
+        if !snapshot.is_empty() {
+            valid_snapshot_name(snapshot)?;
+        }
+        let slot = self.resolve(reference)?;
+        let source = slot.state.lock().await;
+        let id = VmId::generate();
+        let name = if name.is_empty() {
+            VmName::for_id(&id)
+        } else {
+            name.parse::<VmName>()?
+        };
+        {
+            let mut index = self.lock_index();
+            if index.names.contains_key(name.as_str()) {
+                return Err(DaemonError::NameTaken(name.to_string()));
+            }
+            index.names.insert(name.to_string(), id.to_string());
+        }
+        let mut spec = source.record.spec.clone();
+        spec.ports.clear();
+        spec.tunnels.clear();
+        spec.capture = None;
+        spec.ttl_seconds = 0;
+        spec.ephemeral = false;
+        let mut record = VmRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            spec,
+            state: State::Created,
+            created_unix: now_unix(),
+            started_unix: 0,
+            boot_ms: 0,
+            error: String::new(),
+            stopped_on_purpose: false,
+            reidentify: true,
+        };
+        let disk = self.store.vm_dir(&record.id).join(RW_DISK);
+        let made = async {
+            self.store.save(&record)?;
+            if snapshot.is_empty() {
+                self.copy_disk_of(&source, &disk).await?;
+            } else {
+                let dir = snapshots::dir(&self.store.vm_dir(&source.record.id), snapshot);
+                let meta = snapshots::read_meta(&dir).map_err(|_| no_snapshot(snapshot))?;
+                copy_disk(snapshots::disk(&dir), disk.clone()).await?;
+                record.spec.disk_bytes = meta.disk_bytes;
+                self.store.save(&record)?;
+            }
+            Ok::<_, DaemonError>(())
+        };
+        if let Err(err) = made.await {
+            self.lock_index().names.remove(name.as_str());
+            let _ = self.store.remove(&record.id);
+            return Err(err);
+        }
+        drop(source);
+        let api = self.describe(&record, &Live::default());
+        let slot = Slot::new(record);
+        self.lock_index().by_id.insert(slot.id.clone(), slot);
+        tracing::info!(vm = %name, from = reference, "forked");
+        Ok(api)
+    }
+
+    /// Copies the writable disk of the VM in `state` to `to`; a running
+    /// guest's file system is frozen for the copy.
+    async fn copy_disk_of(
+        &self,
+        state: &SlotState,
+        to: &std::path::Path,
+    ) -> Result<(), DaemonError> {
+        if state.record.spec.disk_bytes == 0 {
+            return Err(DaemonError::InvalidSpec(
+                "this VM keeps its writes in memory; it has no disk to copy".to_owned(),
+            ));
+        }
+        if matches!(state.record.state, State::Starting | State::Stopping) {
+            return Err(wrong_state(&state.record));
+        }
+        let from = self.store.vm_dir(&state.record.id).join(RW_DISK);
+        let agent = state.run.as_ref().and_then(|run| run.live.agent.clone());
+        if let Some(agent) = &agent {
+            freeze(agent, true).await?;
+        }
+        let copied = copy_disk(from, to.to_path_buf()).await;
+        if let Some(agent) = &agent
+            && let Err(err) = freeze(agent, false).await
+        {
+            tracing::warn!(%err, "thawing failed; the guest thaws by itself within a minute");
+        }
+        copied
     }
 
     pub(crate) async fn get(&self, reference: &str) -> Result<api::Vm, DaemonError> {
@@ -790,6 +977,43 @@ async fn is_idle(endpoint: &AgentEndpoint, idle_for: Duration) -> bool {
         }
         None => false,
     }
+}
+
+/// Freezes or thaws a running guest's writable file system.
+async fn freeze(endpoint: &AgentEndpoint, freeze: bool) -> Result<(), DaemonError> {
+    let channel = fvm_transport::host::connect(endpoint, Instant::now() + ACTIVITY_TIMEOUT)
+        .await
+        .map_err(|err| DaemonError::Boot(err.to_string()))?;
+    AgentClient::new(channel)
+        .freeze(FreezeRequest { freeze })
+        .await
+        .map_err(|status| {
+            DaemonError::InvalidSpec(format!(
+                "the agent cannot freeze the disk ({}); stop the VM, or restart it to update its agent",
+                status.message()
+            ))
+        })?;
+    Ok(())
+}
+
+/// Copies a disk file on a blocking thread.
+async fn copy_disk(from: std::path::PathBuf, to: std::path::PathBuf) -> Result<(), DaemonError> {
+    tokio::task::spawn_blocking(move || fvm_disk::copy_disk(&from, &to))
+        .await
+        .map_err(|err| DaemonError::Io(std::io::Error::other(err)))?
+        .map_err(|err| DaemonError::InvalidSpec(format!("cannot copy the disk: {err}")))
+}
+
+fn valid_snapshot_name(name: &str) -> Result<(), DaemonError> {
+    name.parse::<VmName>().map(drop).map_err(|_| {
+        DaemonError::InvalidSpec(format!(
+            "invalid snapshot name `{name}`: lower-case letters, digits and -"
+        ))
+    })
+}
+
+fn no_snapshot(name: &str) -> DaemonError {
+    DaemonError::InvalidSpec(format!("no snapshot named `{name}`"))
 }
 
 fn live_of(state: &SlotState) -> Live {

@@ -70,6 +70,9 @@ fn prepare() -> io::Result<()> {
     if let Some(hostname) = &params.hostname {
         set_hostname(hostname);
     }
+    if params.reidentify {
+        crate::snapshot::reidentify();
+    }
     if params.net_over_vsock
         && let Err(err) = crate::tap::create()
     {

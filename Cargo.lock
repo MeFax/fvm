@@ -874,6 +874,7 @@ dependencies = [
  "futures",
  "fvm-9p",
  "fvm-core",
+ "fvm-disk",
  "fvm-driver-chv",
  "fvm-driver-hcs",
  "fvm-image",
@@ -894,6 +895,7 @@ dependencies = [
 name = "fvm-disk"
 version = "0.0.1"
 dependencies = [
+ "libc",
  "tar",
  "uuid",
 ]
