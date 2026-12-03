@@ -20,12 +20,12 @@ fvm ls --json                                # every command speaks JSON
 fvm rm -f lab
 ```
 
-fvm boots a real virtual machine (KVM on Linux, Hyper-V on Windows later) for
+fvm boots a real virtual machine (KVM on Linux, Hyper-V on Windows 11) for
 every run, so untrusted programs, pentest tools and experiments never touch the
 host kernel. A full `fvm run alpine -- true` cycle (boot, run, power off, clean
-up) takes about 135 ms.
+up) takes about 135 ms on Linux and 1.2 s on Windows.
 
-> Status: early development. Linux hosts only.
+> Status: early development, no release yet. x86_64 Linux and Windows 11 hosts.
 
 ## Install
 
@@ -36,8 +36,15 @@ curl -fsSL https://raw.githubusercontent.com/MeFax/fvm/main/scripts/install.sh |
 One static binary for x86_64 Linux, installed to `~/.local/bin`, followed by
 `fvm setup` (VMM and kernel download) and `fvm doctor` (host checks with fixes).
 Needs `/dev/kvm`, and passt for networking.
-On Windows 11, `install.ps1` installs `fvm.exe` and the fvm service, which
-boots VMs through Hyper-V (the Virtual Machine Platform feature WSL2 uses).
+On Windows 11:
+
+```powershell
+irm https://raw.githubusercontent.com/MeFax/fvm/main/scripts/install.ps1 | iex
+```
+
+`install.ps1` installs `fvm.exe` into your profile and the fvm service, which
+makes the Hyper-V calls that need an administrator (one UAC prompt), then runs
+`fvm setup`. Hyper-V comes from the Virtual Machine Platform feature WSL2 uses.
 
 ## How it works
 
