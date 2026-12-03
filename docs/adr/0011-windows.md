@@ -98,5 +98,23 @@ has the Hyper-V drivers).
   the Host Compute Service, assets and network; `fvm pull alpine` writes a
   dynamic VHD in 5 s, which `qemu-img` reads back as an ext4 file system
   that `e2fsck -fn` finds clean; the daemon serves the CLI over its pipe.
-- Not yet: a VM booted through the broker. It needs the service installed,
-  which needs one UAC confirmation.
+- `fvm service install` takes one UAC confirmation; the service then runs
+  in session 0 and `fvm doctor` reports it.
+- Through the broker, alpine and Ubuntu 26.04 reach a ready agent in
+  1.1 s; `--cpus`, `--mem` and `--disk` apply (a 20 GiB disk is a 4 MiB
+  VHD); three VMs run side by side.
+- `nat`: DNS, HTTP(S) and ICMP reach the internet, while ports open from
+  the host itself (the router's web interface, the host's SMB and RPC, its
+  Tailscale and WSL addresses) are refused to the guest. Published TCP and
+  UDP ports answer on `127.0.0.1`, and attempts to open flows from a
+  published port to the gateway are dropped. `open` reaches a server on the
+  host's loopback at `10.0.2.2` and `10.0.2.254`; `none` leaves only `lo`.
+- Persistent VMs keep files and installed packages across stop and start;
+  `fvm cp` both ways and `fvm diff` work.
+- Found and fixed on the way: published ports timed out (the filter
+  dropped the guest's answers to gvproxy), `open` did not reach the host,
+  and every stop took 5 s because HCS reports a powered-off VM as running
+  until its exit event. With the exit event, `fvm run alpine -- true` takes
+  1.2 s in all, shutdown 60 ms.
+- Not yet: an interactive session (`fvm shell`) in a real Windows
+  terminal.
