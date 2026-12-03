@@ -171,6 +171,51 @@ pub async fn fetch_to(url: &str, sha256: &str, dest: &Path) -> Result<(), AssetE
     Ok(())
 }
 
+/// Downloads `url` (HTTPS only) to `dest` and returns its SHA-256; the file
+/// is kept only if `expected` is `None` or matches.
+pub async fn download(
+    url: &str,
+    expected: Option<&str>,
+    dest: &Path,
+) -> Result<String, AssetError> {
+    if !url.starts_with("https://") {
+        return Err(AssetError::Download {
+            url: url.to_owned(),
+            message: "only https:// downloads are allowed".to_owned(),
+        });
+    }
+    let download_error = |err: reqwest::Error| AssetError::Download {
+        url: url.to_owned(),
+        message: describe(&err),
+    };
+    let mut response = reqwest::get(url)
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(download_error)?;
+    let partial = dest.with_extension("partial");
+    let mut file = tokio::fs::File::create(&partial).await?;
+    let mut hasher = Sha256::new();
+    while let Some(chunk) = response.chunk().await.map_err(download_error)? {
+        hasher.update(&chunk);
+        file.write_all(&chunk).await?;
+    }
+    file.sync_all().await?;
+    drop(file);
+    let actual = hex::encode(hasher.finalize());
+    if let Some(expected) = expected
+        && !actual.eq_ignore_ascii_case(expected)
+    {
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(AssetError::Checksum {
+            url: url.to_owned(),
+            expected: expected.to_owned(),
+            actual,
+        });
+    }
+    tokio::fs::rename(&partial, dest).await?;
+    Ok(actual)
+}
+
 /// Writes the embedded initramfs to `dir` unless an identical one is there.
 /// Returns whether the file changed.
 pub fn install_initramfs(dir: &Path, bytes: &[u8]) -> Result<bool, AssetError> {
@@ -200,14 +245,16 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
     }
 }
 
+/// Marks a file executable (Unix; nothing to do on Windows).
 #[cfg(unix)]
-fn set_executable(path: &Path) -> io::Result<()> {
+pub fn set_executable(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
+/// Marks a file executable (Unix; nothing to do on Windows).
 #[cfg(not(unix))]
-fn set_executable(_path: &Path) -> io::Result<()> {
+pub fn set_executable(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 

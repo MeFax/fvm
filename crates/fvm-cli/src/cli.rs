@@ -116,6 +116,9 @@ pub(crate) enum Command {
     #[cfg(windows)]
     #[command(name = "__broker", hide = true)]
     Broker(BrokerArgs),
+    /// Install, list or remove external commands (`fvm NAME`).
+    #[command(subcommand)]
+    Plugin(PluginCommand),
     /// Update fvm to the latest release, or to VERSION; on Windows, the
     /// service too.
     Update(UpdateArgs),
@@ -532,6 +535,32 @@ pub(crate) struct RmArgs {
     /// Remove every VM with this label (KEY=VALUE). Repeatable.
     #[arg(short, long = "label", value_name = "KEY=VALUE")]
     pub(crate) labels: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PluginCommand {
+    /// Install a plugin from a file, an https:// URL, or a GitHub release
+    /// (`github:OWNER/REPO[@TAG]`).
+    Install(PluginInstallArgs),
+    /// List installed plugins and those on PATH.
+    Ls,
+    /// Remove an installed plugin.
+    Rm {
+        /// Plugin name, as in `fvm NAME`.
+        name: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PluginInstallArgs {
+    /// A file, an https:// URL, or github:OWNER/REPO[@TAG].
+    pub(crate) source: String,
+    /// Name to run it as; default: from the file name (`fvm-NAME...`).
+    #[arg(long)]
+    pub(crate) name: Option<String>,
+    /// The download's expected SHA-256; refused when it differs.
+    #[arg(long, value_name = "HEX")]
+    pub(crate) sha256: Option<String>,
 }
 
 #[derive(Debug, Args)]

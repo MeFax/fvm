@@ -1,5 +1,6 @@
-//! External commands: `fvm NAME ARGS...` runs `fvm-NAME ARGS...` found on
-//! `PATH`, the way git and cargo do it.
+//! External commands: `fvm NAME ARGS...` runs `fvm-NAME ARGS...`, from
+//! fvm's own plugin folder (`fvm plugin install`) or `PATH`, the way git
+//! and cargo do it. On Windows `fvm-NAME.exe`, `.cmd` or `.bat`.
 //!
 //! A plugin is any executable in any language. It drives fvm through the
 //! CLI, with `--json` where it reads output, using the binary in `FVM_BIN`,
@@ -21,7 +22,7 @@ pub(crate) fn run(args: Vec<OsString>, json: bool, verbose: u8) -> Result<ExitCo
     let name = name.to_string_lossy().into_owned();
     let program = locate(&name).ok_or_else(|| CliError::UnknownCommand(name.clone()))?;
 
-    let mut command = Command::new(&program);
+    let mut command = command_for(&program);
     command.args(args);
     if let Ok(exe) = std::env::current_exe() {
         command.env(brand::env_var("BIN"), exe);
@@ -35,14 +36,60 @@ pub(crate) fn run(args: Vec<OsString>, json: bool, verbose: u8) -> Result<ExitCo
     launch(command, program)
 }
 
-/// The program for plugin `name`, if `name` is a valid plugin name and a
-/// program of that name is on `PATH`.
-fn locate(name: &str) -> Option<PathBuf> {
-    fvm_core::host::find_program(&program_name(name)?)
+/// The program for plugin `name`: an installed plugin first, then one on
+/// `PATH`.
+pub(crate) fn locate(name: &str) -> Option<PathBuf> {
+    let candidates = file_names(&program_name(name)?);
+    if let Some(dir) = plugins_dir() {
+        let installed = candidates
+            .iter()
+            .map(|file| dir.join(file))
+            .find(|path| path.is_file());
+        if installed.is_some() {
+            return installed;
+        }
+    }
+    candidates
+        .iter()
+        .find_map(|file| fvm_core::host::find_program(file))
+}
+
+/// Where `fvm plugin install` puts plugins.
+pub(crate) fn plugins_dir() -> Option<PathBuf> {
+    fvm_core::paths::Paths::discover()
+        .ok()
+        .map(|paths| paths.data_dir().join("plugins"))
+}
+
+/// The file names a plugin program may have here.
+pub(crate) fn file_names(program: &str) -> Vec<String> {
+    if cfg!(windows) {
+        ["exe", "cmd", "bat"]
+            .iter()
+            .map(|extension| format!("{program}.{extension}"))
+            .collect()
+    } else {
+        vec![program.to_owned()]
+    }
+}
+
+/// How to start `program`: batch files through `cmd`.
+fn command_for(program: &std::path::Path) -> Command {
+    let batch = program
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+    if batch {
+        let mut command = Command::new("cmd");
+        command.arg("/C").arg(program);
+        command
+    } else {
+        Command::new(program)
+    }
 }
 
 /// `fvm-NAME` for a plain lowercase word; nothing that could name a path.
-fn program_name(name: &str) -> Option<String> {
+pub(crate) fn program_name(name: &str) -> Option<String> {
     let valid = name
         .bytes()
         .next()

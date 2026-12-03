@@ -8,6 +8,7 @@ mod daemon;
 mod diff;
 mod exec;
 mod images;
+mod plugins;
 mod port;
 mod run;
 #[cfg(windows)]
@@ -66,6 +67,7 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         // Handled in `main`, before any runtime exists.
         #[cfg(windows)]
         Command::Broker(_) => Ok(ExitCode::SUCCESS),
+        Command::Plugin(command) => plugins::plugin(command, json).await,
         Command::Update(args) => update::update(args, json).await,
         Command::Version => version(json),
         Command::External(args) => crate::plugin::run(args, json, 0),
