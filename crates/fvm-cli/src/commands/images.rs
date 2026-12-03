@@ -137,6 +137,11 @@ async fn pull_image(
     name: &str,
     show_progress: bool,
 ) -> Result<ImageInfo, CliError> {
+    if show_progress && let Some((source, prefix)) = crate::sources::origin(name) {
+        eprintln!(
+            "{name} comes from source `{source}` ({prefix}); fvm does not vet community images"
+        );
+    }
     let progress = progress_printer(show_progress);
     let image = store.pull(name, &progress).await?;
     if show_progress {

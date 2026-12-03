@@ -1,6 +1,7 @@
 //! Settings that apply to every command, kept in `config.json` in the data
 //! directory and changed with `fvm config`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -18,6 +19,11 @@ const FILE: &str = "config.json";
 pub(crate) struct Config {
     /// Who `fvm shell`, and `fvm run` without a command, log in as.
     pub(crate) login: Login,
+    /// Community image sources (`fvm source`): `pentest/kali-full` means
+    /// `ghcr.io/someone/fvm/kali-full` when source `pentest` is
+    /// `ghcr.io/someone/fvm`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) sources: BTreeMap<String, String>,
 }
 
 /// The account interactive shells use.

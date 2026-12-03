@@ -62,8 +62,10 @@ const ALIASES: &[(&str, &str)] = &[("arch", "archlinux"), ("kali", "kalilinux/ka
 
 /// Expands a library short name, keeping any tag or digest:
 /// `kali` → `kalilinux/kali-rolling`, `arch:base` → `archlinux:base`.
-/// Every other name comes back unchanged.
+/// A `docker://` prefix, as other tools spell Docker Hub images, is
+/// dropped. Every other name comes back unchanged.
 pub fn expand(name: &str) -> Cow<'_, str> {
+    let name = name.strip_prefix("docker://").unwrap_or(name);
     let split = name.find([':', '@']).unwrap_or(name.len());
     let (repository, rest) = name.split_at(split);
     match ALIASES.iter().find(|(alias, _)| *alias == repository) {
@@ -81,6 +83,11 @@ mod tests {
         assert_eq!(expand("kali"), "kalilinux/kali-rolling");
         assert_eq!(expand("arch:base"), "archlinux:base");
         assert_eq!(expand("arch@sha256:abc"), "archlinux@sha256:abc");
+        assert_eq!(
+            expand("docker://kalilinux/kali-rolling"),
+            "kalilinux/kali-rolling"
+        );
+        assert_eq!(expand("docker://ubuntu:24.04"), "ubuntu:24.04");
         for unchanged in [
             "ubuntu",
             "debian:13",

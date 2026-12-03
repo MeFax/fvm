@@ -30,6 +30,11 @@ pub use crate::search::{SearchResult, search};
 pub use crate::store::{ImageInfo, ImageStore};
 pub use oci_client::secrets::RegistryAuth;
 
+/// Whether `name` parses as an image reference.
+pub fn is_valid_reference(name: &str) -> bool {
+    name.parse::<oci_client::Reference>().is_ok()
+}
+
 /// Image store failure.
 #[derive(Debug, Error)]
 #[non_exhaustive]

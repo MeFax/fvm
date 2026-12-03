@@ -52,7 +52,7 @@ pub(crate) async fn build(args: BuildArgs, json: bool) -> Result<ExitCode, CliEr
                 }
             }
             Instruction::From(image) => {
-                base_name = dockerfile::substitute(image, &args_vars);
+                base_name = crate::sources::resolve(&dockerfile::substitute(image, &args_vars))?;
                 break;
             }
             _ => {}

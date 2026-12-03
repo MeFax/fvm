@@ -116,6 +116,11 @@ pub(crate) enum Command {
     #[cfg(windows)]
     #[command(name = "__broker", hide = true)]
     Broker(BrokerArgs),
+    /// Add, list or remove community image sources: after `fvm source add
+    /// pentest ghcr.io/someone/fvm`, `fvm run pentest/kali-full` pulls
+    /// `ghcr.io/someone/fvm/kali-full`.
+    #[command(subcommand)]
+    Source(SourceCommand),
     /// Install, list or remove external commands (`fvm NAME`).
     #[command(subcommand)]
     Plugin(PluginCommand),
@@ -535,6 +540,24 @@ pub(crate) struct RmArgs {
     /// Remove every VM with this label (KEY=VALUE). Repeatable.
     #[arg(short, long = "label", value_name = "KEY=VALUE")]
     pub(crate) labels: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum SourceCommand {
+    /// Make NAME/IMAGE stand for PREFIX/IMAGE.
+    Add {
+        /// Short name, e.g. `pentest`.
+        name: String,
+        /// Registry path, e.g. `ghcr.io/someone/fvm`.
+        prefix: String,
+    },
+    /// List sources.
+    Ls,
+    /// Remove a source.
+    Rm {
+        /// Source name.
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

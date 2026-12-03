@@ -15,6 +15,7 @@ mod run;
 mod service;
 mod setup;
 mod snapshot;
+mod source;
 mod ssh;
 mod update;
 mod vm;
@@ -31,7 +32,10 @@ use crate::output;
 
 pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, CliError> {
     match command {
-        Command::Run(args) => run::run(args, json).await,
+        Command::Run(mut args) => {
+            args.image = crate::sources::resolve(&args.image)?;
+            run::run(args, json).await
+        }
         Command::Shell(args) => exec::shell(args).await,
         Command::Exec(args) => exec::exec(args).await,
         Command::Cp(args) => cp::cp(args, json).await,
@@ -54,10 +58,27 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Inspect(args) => vm::inspect(args).await,
         Command::Images(args) => images::list(&args, json),
         Command::Search(args) => images::search(args, json).await,
-        Command::Build(args) => build::build(args, json).await,
-        Command::Push(args) => build::push(args, json).await,
-        Command::Pull(args) => images::pull(args, json).await,
-        Command::Rmi(args) => images::remove(args, json),
+        Command::Build(mut args) => {
+            args.tag = crate::sources::resolve(&args.tag)?;
+            build::build(args, json).await
+        }
+        Command::Push(mut args) => {
+            args.image = crate::sources::resolve(&args.image)?;
+            if let Some(target) = &mut args.target {
+                *target = crate::sources::resolve(target)?;
+            }
+            build::push(args, json).await
+        }
+        Command::Pull(mut args) => {
+            args.image = crate::sources::resolve(&args.image)?;
+            images::pull(args, json).await
+        }
+        Command::Rmi(mut args) => {
+            for image in &mut args.images {
+                *image = crate::sources::resolve(image)?;
+            }
+            images::remove(args, json)
+        }
         Command::Setup => setup::setup(json).await,
         Command::Doctor => setup::doctor(json).await,
         Command::Config(command) => config::config(command, json),
@@ -67,6 +88,7 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         // Handled in `main`, before any runtime exists.
         #[cfg(windows)]
         Command::Broker(_) => Ok(ExitCode::SUCCESS),
+        Command::Source(command) => source::source(command, json),
         Command::Plugin(command) => plugins::plugin(command, json).await,
         Command::Update(args) => update::update(args, json).await,
         Command::Version => version(json),

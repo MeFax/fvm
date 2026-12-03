@@ -10,6 +10,7 @@ mod error;
 mod output;
 mod plugin;
 mod session;
+mod sources;
 
 use std::process::ExitCode;
 

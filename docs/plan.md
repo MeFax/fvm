@@ -520,7 +520,7 @@ fvm/
 - [x] `fvm events`, kancalar, `fvm ssh-config`, `fvm attach`
 
 ### Faz 4: Ekosistem
-- [ ] `fvm build`, `fvm push`, `docker://` dönüşümü, topluluk kaynakları, `fvm search`
+- [x] `fvm build`, `fvm push`, `docker://` dönüşümü, topluluk kaynakları (`fvm source`), `fvm search`. `fvm build` BuildKit yerine Dockerfile'ın tek aşamalı alt kümesini ajan üzerinden çalıştırır
 - [x] `fvm plugin install`, Python / TypeScript SDK (`sdk/`)
 - [ ] Web sitesi yayında, imaj kataloğu
 
