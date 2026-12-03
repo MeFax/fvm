@@ -5,6 +5,8 @@
 //! - The agent's initramfs ships inside the `fvm` binary of a release, so the
 //!   agent always matches the CLI; [`install_initramfs`] writes it out.
 
+pub mod release;
+
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;

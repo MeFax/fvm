@@ -22,6 +22,9 @@ pub const ENV_PREFIX: &str = "FVM";
 /// Prefix of the kernel command line parameters the agent reads, e.g. `fvm.root=`.
 pub const CMDLINE_PREFIX: &str = "fvm.";
 
+/// GitHub repository whose releases `fvm update` installs.
+pub const REPOSITORY: &str = "MeFax/fvm";
+
 /// Returns the name of an fvm environment variable, e.g. `env_var("HOME")` is `FVM_HOME`.
 pub fn env_var(suffix: &str) -> String {
     format!("{ENV_PREFIX}_{suffix}")

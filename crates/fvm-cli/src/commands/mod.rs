@@ -9,6 +9,7 @@ mod run;
 #[cfg(windows)]
 mod service;
 mod setup;
+mod update;
 mod vm;
 
 use std::process::ExitCode;
@@ -45,6 +46,7 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         // Handled in `main`, before any runtime exists.
         #[cfg(windows)]
         Command::Broker(_) => Ok(ExitCode::SUCCESS),
+        Command::Update(args) => update::update(args, json).await,
         Command::Version => version(json),
         Command::External(args) => crate::plugin::run(args, json, 0),
     }
@@ -52,6 +54,18 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
 
 #[cfg(windows)]
 pub(crate) use service::broker;
+
+/// Deletes the executable a previous `fvm update` moved aside, once nothing
+/// runs it any more (Windows cannot delete a running executable).
+#[cfg(windows)]
+pub(crate) fn remove_replaced_exe() {
+    if let Ok(exe) = std::env::current_exe() {
+        let old = update::old_copy(&exe);
+        if old.exists() {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+}
 
 /// Connects to the daemon, starting it if needed.
 async fn connect() -> Result<client::Daemon, CliError> {

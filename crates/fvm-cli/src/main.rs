@@ -29,6 +29,8 @@ fn main() -> ExitCode {
         Command::Broker(args) => return commands::broker(args),
         command => command,
     };
+    #[cfg(windows)]
+    commands::remove_replaced_exe();
     // The daemon logs its lifecycle by default; commands stay quiet.
     let is_daemon = matches!(command, Command::Daemon(DaemonCommand::Run));
     init_tracing(cli.verbose, is_daemon);

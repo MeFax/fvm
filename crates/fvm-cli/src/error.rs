@@ -93,6 +93,10 @@ pub(crate) enum CliError {
     #[error("fvm service: {0}")]
     Service(String),
 
+    #[error("update failed: {0}")]
+    #[diagnostic(help("the installed fvm is unchanged unless the message says otherwise"))]
+    Update(String),
+
     #[error(transparent)]
     Image(#[from] fvm_image::ImageError),
 

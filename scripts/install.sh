@@ -44,7 +44,7 @@ latest_version() {
 
 main() {
     [ "$(uname -s)" = "Linux" ] ||
-        die "fvm runs on Linux hosts. On Windows, run this inside WSL2."
+        die "this script installs fvm on Linux; on Windows 11, use install.ps1 (see the README)"
     case "$(uname -m)" in
         x86_64 | amd64) arch="x86_64" ;;
         *) die "unsupported architecture: $(uname -m)" ;;

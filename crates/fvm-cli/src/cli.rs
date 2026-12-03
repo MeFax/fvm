@@ -78,6 +78,9 @@ pub(crate) enum Command {
     #[cfg(windows)]
     #[command(name = "__broker", hide = true)]
     Broker(BrokerArgs),
+    /// Update fvm to the latest release, or to VERSION; on Windows, the
+    /// service too.
+    Update(UpdateArgs),
     /// Show version information.
     Version,
     /// An external command: `fvm NAME ARGS...` runs `fvm-NAME ARGS...`.
@@ -272,6 +275,19 @@ pub(crate) struct RmArgs {
     /// Remove every VM with this label (KEY=VALUE). Repeatable.
     #[arg(short, long = "label", value_name = "KEY=VALUE")]
     pub(crate) labels: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct UpdateArgs {
+    /// Install this version instead of the latest, e.g. 0.2.0; an older one
+    /// rolls back.
+    pub(crate) version: Option<String>,
+    /// Only say whether a newer release exists.
+    #[arg(long)]
+    pub(crate) check: bool,
+    /// Reinstall even when this version is the one installed.
+    #[arg(long)]
+    pub(crate) force: bool,
 }
 
 #[derive(Debug, Subcommand)]

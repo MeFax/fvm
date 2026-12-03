@@ -57,6 +57,14 @@ fn elevated(arguments: &str, action: fn() -> Result<(), CliError>) -> Result<(),
     }
 }
 
+/// The service's copy of fvm, when the service is installed.
+pub(crate) fn installed_copy() -> Option<PathBuf> {
+    ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| manager.open_service(SERVICE, ServiceAccess::QUERY_STATUS))
+        .ok()
+        .map(|_| installed_exe())
+}
+
 /// Where the service's copy of fvm lives.
 fn installed_exe() -> PathBuf {
     let base = std::env::var_os("ProgramFiles")
