@@ -10,7 +10,8 @@ use fvm_proto::agent::v1::agent_server::{Agent, AgentServer};
 use fvm_proto::agent::v1::{
     ActivityRequest, ActivityResponse, Chunk, CopyInRequest, CopyInResponse, CopyOutRequest,
     DiffEntry, DiffRequest, EnsureAccountRequest, EnsureAccountResponse, ExecRequest, HelloRequest,
-    HelloResponse, ShutdownRequest, ShutdownResponse, TunnelRequest, copy_in_request,
+    HelloResponse, MountRequest, MountResponse, ShutdownRequest, ShutdownResponse, TunnelRequest,
+    copy_in_request,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -99,6 +100,7 @@ impl Agent for AgentService {
             capability::ACCOUNT_ENSURE,
             capability::ACTIVITY,
             capability::TUNNEL,
+            capability::MOUNT,
         ];
         if Path::new("/run/fvm/rw/upper").is_dir() {
             capabilities.push(capability::ROOT_OVERLAY);
@@ -199,6 +201,22 @@ impl Agent for AgentService {
         let entries = unpacked?;
         pumped?;
         Ok(Response::new(CopyInResponse { entries }))
+    }
+
+    async fn mount(
+        &self,
+        request: Request<MountRequest>,
+    ) -> Result<Response<MountResponse>, Status> {
+        let request = request.into_inner();
+        let target = request.target.clone();
+        tokio::task::spawn_blocking(move || crate::shares::mount_share(&request))
+            .await
+            .map_err(|err| Status::internal(err.to_string()))?
+            .map_err(|err| {
+                Status::internal(format!("cannot mount the share on {target}: {err}"))
+            })?;
+        tracing::info!(%target, "share mounted");
+        Ok(Response::new(MountResponse {}))
     }
 
     type TunnelStream = crate::tunnel::DataStream;

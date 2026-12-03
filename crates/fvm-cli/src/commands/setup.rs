@@ -89,6 +89,8 @@ pub(crate) async fn doctor(json: bool) -> Result<ExitCode, CliError> {
         check_service().await,
         check_assets(&paths),
         check_network(&paths),
+        #[cfg(target_os = "linux")]
+        check_shares(),
         check_egress(),
         check_space(&paths),
         check_daemon(&paths).await,
@@ -204,6 +206,20 @@ fn check_network(paths: &Paths) -> Check {
             "not installed: VMs can only use --net none",
         )
         .fix("install passt: apt/dnf/pacman install passt"),
+    }
+}
+
+/// Shared folders (`-v`) need virtiofsd; nothing else does.
+#[cfg(target_os = "linux")]
+fn check_shares() -> Check {
+    match fvm_driver_chv::locate_virtiofsd() {
+        Some(path) => Check::new("shares", Status::Ok, path.display().to_string()),
+        None => Check::new(
+            "shares",
+            Status::Warn,
+            "virtiofsd is not installed: VMs cannot share folders (-v)",
+        )
+        .fix("install virtiofsd: apt/dnf/pacman install virtiofsd"),
     }
 }
 

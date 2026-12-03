@@ -37,6 +37,10 @@ pub(crate) struct VmView {
     pub(crate) idle_stop: Option<String>,
     /// `no`, `on-failure` or `always`.
     pub(crate) restart: &'static str,
+    /// Shared folders as `HOST:GUEST[:ro]`.
+    pub(crate) shares: Vec<String>,
+    /// Ports forwarded through the agent, as `HOST:GUEST`.
+    pub(crate) forwards: Vec<String>,
 }
 
 impl From<&api::Vm> for VmView {
@@ -97,6 +101,19 @@ impl From<&api::Vm> for VmView {
                 Ok(api::RestartPolicy::Always) => "always",
                 _ => "no",
             },
+            shares: spec
+                .shares
+                .iter()
+                .map(|share| {
+                    let mode = if share.read_only { ":ro" } else { "" };
+                    format!("{}:{}{mode}", share.host, share.guest)
+                })
+                .collect(),
+            forwards: spec
+                .tunnels
+                .iter()
+                .map(|port| format!("{}:{}", port.host_port, port.guest_port))
+                .collect(),
         }
     }
 }

@@ -10,14 +10,15 @@ use fvm_core::driver::{AgentEndpoint, Disk, DiskFormat, Driver, LaunchSpec, Mach
 use fvm_core::network::{GuestAddressing, NetworkMode};
 use fvm_core::paths::{Paths, asset};
 use fvm_core::resources::ByteSize;
+use fvm_core::share::Share;
 use fvm_core::vm::VmId;
-use fvm_proto::agent::v1::HelloRequest;
 use fvm_proto::agent::v1::agent_client::AgentClient;
+use fvm_proto::agent::v1::{HelloRequest, MountRequest, mount_request};
 use fvm_transport::TransportError;
 use tokio::time::Instant;
 
 use crate::error::DaemonError;
-use crate::record::VmRecord;
+use crate::record::{ShareRecord, VmRecord};
 
 /// How long the guest may take to boot and answer.
 const AGENT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -60,7 +61,10 @@ impl BootEnv {
         let (driver, vmm): (Arc<dyn Driver>, Option<PathBuf>) = {
             let vmm = assets.join(fvm_driver_chv::BINARY_NAME);
             (
-                Arc::new(fvm_driver_chv::CloudHypervisor::new(vmm.clone())),
+                Arc::new(
+                    fvm_driver_chv::CloudHypervisor::new(vmm.clone())
+                        .with_virtiofsd(fvm_driver_chv::locate_virtiofsd()),
+                ),
                 Some(vmm),
             )
         };
@@ -179,6 +183,7 @@ pub(crate) async fn boot(
         cmdline,
         disks,
         network: attachment,
+        shares: record.spec.shares.iter().map(Share::from).collect(),
         state_dir: runtime_dir,
         log_dir: data_dir,
     };
@@ -195,6 +200,7 @@ pub(crate) async fn boot(
             .await
             .map_err(|err| DaemonError::Boot(format!("network: {err}")))?;
     }
+    mount_shares(&endpoint, &record.spec.shares).await?;
 
     Ok(Booted {
         machine,
@@ -295,6 +301,42 @@ async fn wait_for_agent(
             )))
         }
     }
+}
+
+/// Has the agent mount every shared folder, in order.
+async fn mount_shares(endpoint: &AgentEndpoint, shares: &[ShareRecord]) -> Result<(), DaemonError> {
+    if shares.is_empty() {
+        return Ok(());
+    }
+    let channel = fvm_transport::host::connect(endpoint, Instant::now() + AGENT_TIMEOUT)
+        .await
+        .map_err(|err| DaemonError::Boot(err.to_string()))?;
+    let mut agent = AgentClient::new(channel);
+    // virtio-fs devices under Cloud Hypervisor, Plan 9 shares under Hyper-V.
+    let kind = if cfg!(windows) {
+        mount_request::Kind::Plan9
+    } else {
+        mount_request::Kind::Virtiofs
+    };
+    for (index, share) in shares.iter().enumerate() {
+        agent
+            .mount(MountRequest {
+                kind: kind.into(),
+                tag: Share::tag(index),
+                target: share.guest.clone(),
+                read_only: share.read_only,
+                port: fvm_core::share::PLAN9_PORT,
+            })
+            .await
+            .map_err(|status| {
+                DaemonError::Boot(format!(
+                    "sharing {}: {}",
+                    share.host.display(),
+                    status.message()
+                ))
+            })?;
+    }
+    Ok(())
 }
 
 /// The last lines of each non-empty log, labelled.

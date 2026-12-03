@@ -49,7 +49,29 @@ service Agent {
   // end of the request stream closes the guest connection's write side. The
   // response stream carries what the guest sends and ends when it closes.
   rpc Tunnel(stream TunnelRequest) returns (stream TunnelData);
+
+  // Mounts a folder the host shares at `target`, creating it if missing.
+  rpc Mount(MountRequest) returns (MountResponse);
 }
+
+message MountRequest {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // A virtio-fs device (Cloud Hypervisor); `tag` is its tag.
+    KIND_VIRTIOFS = 1;
+    // A share of Hyper-V's Plan 9 server, reached over vsock at `port`;
+    // `tag` is the share's access name.
+    KIND_PLAN9 = 2;
+  }
+  Kind kind = 1;
+  string tag = 2;
+  // Absolute guest path.
+  string target = 3;
+  bool read_only = 4;
+  uint32 port = 5;
+}
+
+message MountResponse {}
 
 message TunnelRequest {
   oneof msg {

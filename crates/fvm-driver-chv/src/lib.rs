@@ -1,12 +1,14 @@
 //! Cloud Hypervisor driver.
 //!
-//! Each VM is one `cloud-hypervisor` process started with direct kernel boot.
-//! It runs as the calling user and needs only access to `/dev/kvm`.
+//! Each VM is one `cloud-hypervisor` process started with direct kernel boot,
+//! plus one `virtiofsd` per shared folder. Everything runs as the calling
+//! user and needs only access to `/dev/kvm`.
 
 use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use fvm_core::agent::VSOCK_PORT;
@@ -14,6 +16,7 @@ use fvm_core::driver::{
     AgentEndpoint, DiskFormat, Driver, DriverError, LaunchSpec, Machine, MachineExit,
 };
 use fvm_core::network::NetworkAttachment;
+use fvm_core::share::Share;
 use tokio::process::{Child, Command};
 
 /// Guest CID of every VM. Each VM has its own vsock device, so the CID only
@@ -26,7 +29,20 @@ mod file {
     pub(super) const VSOCK_SOCKET: &str = "vsock.sock";
     pub(super) const CONSOLE_LOG: &str = "console.log";
     pub(super) const VMM_LOG: &str = "vmm.log";
+
+    /// Socket of the virtiofsd serving the `index`th share.
+    pub(super) fn share_socket(index: usize) -> String {
+        format!("fs{index}.sock")
+    }
+
+    /// Log of the virtiofsd serving the `index`th share.
+    pub(super) fn share_log(index: usize) -> String {
+        format!("virtiofsd-{index}.log")
+    }
 }
+
+/// How long a virtiofsd may take to create its socket.
+const SHARE_START_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Kernel parameters this driver adds to every boot.
 const KERNEL_PARAMS: &[&str] = &["console=ttyS0", "quiet", "panic=-1"];
@@ -34,17 +50,144 @@ const KERNEL_PARAMS: &[&str] = &["console=ttyS0", "quiet", "panic=-1"];
 /// File name of the Cloud Hypervisor binary among fvm's runtime assets.
 pub const BINARY_NAME: &str = "cloud-hypervisor";
 
+/// Where distributions install virtiofsd: Debian and Ubuntu, Fedora, Arch;
+/// then anything on `PATH`.
+const VIRTIOFSD_PATHS: [&str; 3] = [
+    "/usr/libexec/virtiofsd",
+    "/usr/lib/virtiofsd",
+    "/usr/lib/qemu/virtiofsd",
+];
+
+/// The installed virtiofsd, if any.
+pub fn locate_virtiofsd() -> Option<PathBuf> {
+    VIRTIOFSD_PATHS
+        .iter()
+        .map(PathBuf::from)
+        .chain(std::env::var_os("PATH").into_iter().flat_map(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("virtiofsd"))
+                .collect::<Vec<_>>()
+        }))
+        .find(|path| path.is_file())
+}
+
 /// The Cloud Hypervisor backend.
 #[derive(Debug, Clone)]
 pub struct CloudHypervisor {
     binary: PathBuf,
+    virtiofsd: Option<PathBuf>,
 }
 
 impl CloudHypervisor {
     /// Uses the `cloud-hypervisor` binary at `binary`.
     pub fn new(binary: PathBuf) -> Self {
-        Self { binary }
+        Self {
+            binary,
+            virtiofsd: None,
+        }
     }
+
+    /// Serves shared folders with the `virtiofsd` at `path`.
+    #[must_use]
+    pub fn with_virtiofsd(mut self, path: Option<PathBuf>) -> Self {
+        self.virtiofsd = path;
+        self
+    }
+
+    /// Starts one virtiofsd per share and waits for their sockets.
+    async fn start_shares(&self, spec: &LaunchSpec) -> Result<Vec<Child>, DriverError> {
+        if spec.shares.is_empty() {
+            return Ok(Vec::new());
+        }
+        let virtiofsd = self.virtiofsd.as_ref().ok_or_else(|| {
+            DriverError::InvalidSpec(
+                "sharing folders needs virtiofsd; install it (apt/dnf/pacman install virtiofsd)"
+                    .to_owned(),
+            )
+        })?;
+        let mut helpers = Vec::new();
+        for (index, share) in spec.shares.iter().enumerate() {
+            let socket = spec.state_dir.join(file::share_socket(index));
+            let log = spec.log_dir.join(file::share_log(index));
+            // A user namespace keeps virtiofsd away from everything but the
+            // folder; some systems forbid unprivileged ones, so fall back.
+            let mut started = None;
+            for sandbox in ["namespace", "none"] {
+                let mut child = spawn_virtiofsd(virtiofsd, share, &socket, &log, sandbox)?;
+                if wait_for_socket(&mut child, &socket).await {
+                    if sandbox == "none" {
+                        tracing::warn!(
+                            "virtiofsd cannot use a user namespace here; it runs without one"
+                        );
+                    }
+                    started = Some(child);
+                    break;
+                }
+            }
+            let child = started.ok_or_else(|| {
+                let detail = std::fs::read_to_string(&log).unwrap_or_default();
+                DriverError::InvalidSpec(format!(
+                    "virtiofsd did not start for {}: {}",
+                    share.host.display(),
+                    detail.trim()
+                ))
+            })?;
+            helpers.push(child);
+        }
+        Ok(helpers)
+    }
+}
+
+fn spawn_virtiofsd(
+    binary: &Path,
+    share: &Share,
+    socket: &Path,
+    log: &Path,
+    sandbox: &str,
+) -> Result<Child, DriverError> {
+    let mut command = Command::new(binary);
+    command
+        .arg("--shared-dir")
+        .arg(&share.host)
+        .arg("--socket-path")
+        .arg(socket)
+        .args([
+            "--sandbox",
+            sandbox,
+            "--cache",
+            "auto",
+            "--log-level",
+            "error",
+        ]);
+    if share.read_only {
+        command.arg("--readonly");
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(File::create(log)?))
+        .kill_on_drop(true);
+    die_with_parent(&mut command);
+    command.spawn().map_err(|source| DriverError::Spawn {
+        program: binary.to_owned(),
+        source,
+    })
+}
+
+/// Whether `child` created `socket` before exiting or timing out.
+async fn wait_for_socket(child: &mut Child, socket: &Path) -> bool {
+    let deadline = tokio::time::Instant::now() + SHARE_START_TIMEOUT;
+    while tokio::time::Instant::now() < deadline {
+        if socket.exists() {
+            return true;
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let _ = child.start_kill();
+    false
 }
 
 #[async_trait]
@@ -58,6 +201,7 @@ impl Driver for CloudHypervisor {
         tokio::fs::create_dir_all(&spec.log_dir).await?;
         let vmm_log = File::create(spec.log_dir.join(file::VMM_LOG))?;
         let args = arguments(&spec)?;
+        let helpers = self.start_shares(&spec).await?;
         tracing::debug!(binary = %self.binary.display(), ?args, "starting cloud-hypervisor");
 
         let mut command = Command::new(&self.binary);
@@ -75,6 +219,7 @@ impl Driver for CloudHypervisor {
 
         Ok(Box::new(ChvMachine {
             child,
+            helpers,
             endpoint: AgentEndpoint::HybridVsock {
                 socket: spec.state_dir.join(file::VSOCK_SOCKET),
                 port: VSOCK_PORT,
@@ -139,8 +284,9 @@ fn arguments(spec: &LaunchSpec) -> Result<Vec<OsString>, DriverError> {
     push("--initramfs", spec.initramfs.clone().into());
     push("--cmdline", cmdline.into());
     push("--cpus", format!("boot={}", spec.cpus).into());
-    // vhost-user backends work directly on guest memory, so it must be shared.
-    let shared = if spec.network.is_some() {
+    // vhost-user backends (passt, virtiofsd) work directly on guest
+    // memory, so it must be shared.
+    let shared = if spec.network.is_some() || !spec.shares.is_empty() {
         ",shared=on"
     } else {
         ""
@@ -178,6 +324,14 @@ fn arguments(spec: &LaunchSpec) -> Result<Vec<OsString>, DriverError> {
         }
         push("--disk", value);
     }
+    for index in 0..spec.shares.len() {
+        let mut value = OsString::from(format!(
+            "tag={},num_queues=1,queue_size=1024,",
+            Share::tag(index)
+        ));
+        value.push(key_path("socket", &state(&file::share_socket(index))));
+        push("--fs", value);
+    }
     let mut vsock = OsString::from(format!("cid={GUEST_CID},"));
     vsock.push(key_path("socket", &state(file::VSOCK_SOCKET)));
     push("--vsock", vsock);
@@ -200,6 +354,8 @@ fn key_path(key: &str, path: &Path) -> OsString {
 #[derive(Debug)]
 struct ChvMachine {
     child: Child,
+    /// virtiofsd processes; killed when the machine is dropped.
+    helpers: Vec<Child>,
     endpoint: AgentEndpoint,
     console_log: PathBuf,
     vmm_log: PathBuf,
@@ -221,6 +377,10 @@ impl Machine for ChvMachine {
 
     async fn wait(&mut self) -> Result<MachineExit, DriverError> {
         let status = self.child.wait().await?;
+        // The shares' servers have no guest left to serve.
+        for helper in &mut self.helpers {
+            let _ = helper.start_kill();
+        }
         Ok(MachineExit {
             code: status.code(),
         })
@@ -257,6 +417,7 @@ mod tests {
                 read_only: true,
             }],
             network: None,
+            shares: Vec::new(),
             state_dir: "/run/vm".into(),
             log_dir: "/data/vm".into(),
         }
@@ -300,6 +461,19 @@ mod tests {
         assert_eq!(
             value_of(&args, "--net"),
             Some("vhost_user=true,vhost_mode=client,socket=/run/vm/net.sock")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shares_become_virtio_fs_devices_on_shared_memory() {
+        let mut spec = spec();
+        spec.shares = vec!["/home/me/src:/src:ro".parse().expect("valid")];
+        let args = arguments(&spec).expect("valid spec");
+        assert_eq!(value_of(&args, "--memory"), Some("size=1024M,shared=on"));
+        assert_eq!(
+            value_of(&args, "--fs"),
+            Some("tag=fvm0,num_queues=1,queue_size=1024,socket=/run/vm/fs0.sock")
         );
     }
 

@@ -109,6 +109,16 @@ message VmSpec {
   // TCP forwards through the agent (AddPort), unlike `ports`, which the
   // network backend publishes.
   repeated PortForward tunnels = 14;
+  // Folders of this machine mounted in the guest.
+  repeated Share shares = 15;
+}
+
+message Share {
+  // Absolute directory on this machine.
+  string host = 1;
+  // Absolute path in the guest, not `/`.
+  string guest = 2;
+  bool read_only = 3;
 }
 
 enum RestartPolicy {

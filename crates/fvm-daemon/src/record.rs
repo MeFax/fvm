@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use fvm_core::driver::AgentEndpoint;
 use fvm_core::network::{NetworkMode, PortForward, Protocol};
+use fvm_core::share::{MAX_SHARES, Share};
 use fvm_proto::daemon::v1 as api;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,27 @@ pub(crate) struct Spec {
     /// TCP forwards through the agent, as `HOST:GUEST`.
     #[serde(default)]
     pub(crate) tunnels: Vec<String>,
+    /// Shared folders, in mount order.
+    #[serde(default)]
+    pub(crate) shares: Vec<ShareRecord>,
+}
+
+/// A shared folder as recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ShareRecord {
+    pub(crate) host: PathBuf,
+    pub(crate) guest: String,
+    pub(crate) read_only: bool,
+}
+
+impl From<&ShareRecord> for Share {
+    fn from(share: &ShareRecord) -> Self {
+        Self {
+            host: share.host.clone(),
+            guest: share.guest.clone(),
+            read_only: share.read_only,
+        }
+    }
 }
 
 /// When the daemon boots a VM again by itself.
@@ -170,6 +192,40 @@ impl Spec {
                 "a VM removed when it stops cannot be restarted; drop --rm or --restart",
             ));
         }
+        if cfg!(windows) && !spec.shares.is_empty() {
+            return Err(invalid("sharing folders does not work on Windows yet"));
+        }
+        if spec.shares.len() > MAX_SHARES {
+            return Err(invalid(&format!(
+                "a VM shares at most {MAX_SHARES} folders"
+            )));
+        }
+        let mut shares: Vec<ShareRecord> = Vec::with_capacity(spec.shares.len());
+        for share in &spec.shares {
+            let host = PathBuf::from(&share.host);
+            if !host.is_absolute() {
+                return Err(invalid(
+                    "shared folders need absolute paths on this machine",
+                ));
+            }
+            if !host.is_dir() {
+                return Err(invalid(&format!("{} is not a folder", host.display())));
+            }
+            if !Share::valid_guest_path(&share.guest) {
+                return Err(invalid(&format!(
+                    "`{}` is not a path a folder can be mounted on",
+                    share.guest
+                )));
+            }
+            if shares.iter().any(|other| other.guest == share.guest) {
+                return Err(invalid(&format!("two folders mounted on {}", share.guest)));
+            }
+            shares.push(ShareRecord {
+                host,
+                guest: share.guest.clone(),
+                read_only: share.read_only,
+            });
+        }
         Ok(Self {
             image: spec.image,
             cpus: spec.cpus,
@@ -184,6 +240,7 @@ impl Spec {
             idle_stop_seconds: spec.idle_stop_seconds,
             restart,
             tunnels: Vec::new(),
+            shares,
         })
     }
 
@@ -254,6 +311,15 @@ impl Spec {
                     protocol: api::Protocol::Tcp.into(),
                     host_port: host.into(),
                     guest_port: guest.into(),
+                })
+                .collect(),
+            shares: self
+                .shares
+                .iter()
+                .map(|share| api::Share {
+                    host: share.host.display().to_string(),
+                    guest: share.guest.clone(),
+                    read_only: share.read_only,
                 })
                 .collect(),
         }

@@ -37,6 +37,9 @@ tracing-subscriber.workspace = true
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 fvm-net.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+fvm-driver-chv.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 fvm-driver-hcs.workspace = true
 fvm-windows.workspace = true

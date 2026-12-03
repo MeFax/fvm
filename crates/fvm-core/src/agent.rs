@@ -27,6 +27,8 @@ pub mod capability {
     pub const ACTIVITY: &str = "activity";
     /// `Tunnel` relays TCP connections to guest ports.
     pub const TUNNEL: &str = "tunnel";
+    /// `Mount` mounts shared folders.
+    pub const MOUNT: &str = "mount";
 }
 
 /// vsock port where the agent takes the host's network frames when the VM

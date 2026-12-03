@@ -103,6 +103,7 @@ mod tests {
                 idle_stop_seconds: 0,
                 restart: Restart::No,
                 tunnels: Vec::new(),
+                shares: Vec::new(),
             },
             state: State::Stopped,
             created_unix: 1,

@@ -7,6 +7,7 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use fvm_core::duration::HumanDuration;
 use fvm_core::network::{NetworkMode, PortForward};
 use fvm_core::resources::ByteSize;
+use fvm_core::share::Share;
 use fvm_core::vm::VmName;
 
 /// Fast, isolated Linux VMs.
@@ -177,6 +178,11 @@ pub(crate) struct ResourceArgs {
     /// Record the VM's network traffic to a pcap file.
     #[arg(long, value_name = "FILE")]
     pub(crate) capture: Option<PathBuf>,
+
+    /// Share a folder of this machine: HOST:GUEST, or HOST:GUEST:ro so the
+    /// VM cannot change it. Repeatable.
+    #[arg(short = 'v', long = "volume", value_name = "HOST:GUEST[:ro]")]
+    pub(crate) volumes: Vec<Share>,
 
     /// Attach a label (KEY=VALUE), e.g. to clean up VMs by owner. Repeatable.
     #[arg(short, long = "label", value_name = "KEY=VALUE")]

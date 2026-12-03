@@ -826,6 +826,7 @@ dependencies = [
  "fvm-assets",
  "fvm-core",
  "fvm-daemon",
+ "fvm-driver-chv",
  "fvm-driver-hcs",
  "fvm-image",
  "fvm-net",

@@ -175,6 +175,17 @@ fn resource_spec(resources: &ResourceArgs) -> Result<api::VmSpec, CliError> {
             .collect(),
         capture_path: capture,
         labels: parse_labels(&resources.labels)?,
+        shares: resources
+            .volumes
+            .iter()
+            .map(|share| {
+                Ok(api::Share {
+                    host: std::path::absolute(&share.host)?.display().to_string(),
+                    guest: share.guest.clone(),
+                    read_only: share.read_only,
+                })
+            })
+            .collect::<Result<_, std::io::Error>>()?,
         ..Default::default()
     })
 }

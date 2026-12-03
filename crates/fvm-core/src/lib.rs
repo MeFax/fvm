@@ -13,4 +13,5 @@ pub mod host;
 pub mod network;
 pub mod paths;
 pub mod resources;
+pub mod share;
 pub mod vm;
