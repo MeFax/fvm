@@ -66,6 +66,7 @@ mod feature {
     pub(super) const INCOMPAT_FILETYPE: u32 = 0x2;
     pub(super) const INCOMPAT_EXTENTS: u32 = 0x40;
     pub(super) const INCOMPAT_FLEX_BG: u32 = 0x200;
+    pub(super) const RO_COMPAT_SPARSE_SUPER: u32 = 0x1;
     pub(super) const RO_COMPAT_LARGE_FILE: u32 = 0x2;
     pub(super) const RO_COMPAT_DIR_NLINK: u32 = 0x20;
     pub(super) const RO_COMPAT_EXTRA_ISIZE: u32 = 0x40;
@@ -97,11 +98,16 @@ pub(crate) struct Superblock {
     pub(crate) label: [u8; 16],
     pub(crate) hash_seed: [u8; 16],
     pub(crate) created: u32,
+    /// Backups in groups 1 and powers of 3, 5 and 7 (`sparse_super`)
+    /// rather than none at all (`sparse_super2`).
+    pub(crate) sparse_super: bool,
 }
 
 impl Superblock {
-    /// The 1024-byte superblock, which lives at byte 1024 of the disk.
-    pub(crate) fn encode(&self) -> [u8; 1024] {
+    /// The 1024-byte superblock as group `group` holds it: the primary at
+    /// byte 1024 of the disk for group 0, a backup at the start of the
+    /// group otherwise.
+    pub(crate) fn encode(&self, group: u16) -> [u8; 1024] {
         let mut sb = [0u8; 1024];
         put32(&mut sb, 0x00, self.inodes_per_group * self.groups);
         put32(&mut sb, 0x04, self.blocks);
@@ -122,7 +128,11 @@ impl Superblock {
         put32(&mut sb, 0x4C, 1); // dynamic revision
         put32(&mut sb, 0x54, FIRST_INO);
         put16(&mut sb, 0x58, INODE_SIZE as u16);
-        let mut compat = feature::COMPAT_EXT_ATTR | feature::COMPAT_SPARSE_SUPER2;
+        put16(&mut sb, 0x5A, group);
+        let mut compat = feature::COMPAT_EXT_ATTR;
+        if !self.sparse_super {
+            compat |= feature::COMPAT_SPARSE_SUPER2;
+        }
         if self.journal.is_some() {
             compat |= feature::COMPAT_HAS_JOURNAL;
         }
@@ -132,10 +142,16 @@ impl Superblock {
             0x60,
             feature::INCOMPAT_FILETYPE | feature::INCOMPAT_EXTENTS | feature::INCOMPAT_FLEX_BG,
         );
+        let sparse = if self.sparse_super {
+            feature::RO_COMPAT_SPARSE_SUPER
+        } else {
+            0
+        };
         put32(
             &mut sb,
             0x64,
-            feature::RO_COMPAT_LARGE_FILE
+            sparse
+                | feature::RO_COMPAT_LARGE_FILE
                 | feature::RO_COMPAT_DIR_NLINK
                 | feature::RO_COMPAT_EXTRA_ISIZE,
         );
@@ -155,8 +171,8 @@ impl Superblock {
         put16(&mut sb, 0x15E, EXTRA_ISIZE); // wanted extra isize
         put32(&mut sb, 0x160, 1); // signed directory hash, as x86 mke2fs sets
         sb[0x174] = 4; // 16 groups per flex group
-        // s_backup_bgs (0x24C) stay zero: sparse_super2 with no backup
-        // superblocks, so nothing but group 0 holds file system metadata.
+        // s_backup_bgs (0x24C) stay zero: with sparse_super2 that means no
+        // backup superblocks, so nothing but group 0 holds metadata.
         sb
     }
 }

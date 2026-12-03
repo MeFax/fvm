@@ -4,9 +4,12 @@
 //! same way): file contents are written as the archive streams by, starting
 //! right after the superblock and group descriptors; directories, bitmaps
 //! and inode tables follow once everything is known. `flex_bg` lets group
-//! metadata live anywhere, and `sparse_super2` without backups keeps every
-//! other group free of it. No journal for image disks (they are attached
-//! read-only); an empty journal for writable ones.
+//! metadata live anywhere. Image disks use `sparse_super2` without backups,
+//! which keeps every other group free of metadata, and no journal (they are
+//! attached read-only). Writable disks get a journal and classic
+//! `sparse_super` backups (groups 1 and powers of 3, 5 and 7), because the
+//! kernel grows only such file systems online, which is how a VM's disk
+//! grows.
 //!
 //! What a tar archive can describe is kept: owners, modes, times (seconds),
 //! hard links, symlinks, device nodes, FIFOs and extended attributes such as
@@ -118,12 +121,39 @@ pub fn blank(bytes: u64, sink: &mut impl Sink, options: &Options) -> io::Result<
     if blocks >= MAX_BLOCKS {
         return Err(invalid("an ext4 disk can be at most 16 TiB"));
     }
-    let fs = Builder::new(
-        sink,
-        options,
-        gdt_blocks(blocks.div_ceil(u64::from(BLOCKS_PER_GROUP))),
-    );
+    let groups = blocks.div_ceil(u64::from(BLOCKS_PER_GROUP));
+    let gdt = gdt_blocks(groups);
+    let mut fs = Builder::new(sink, options, gdt);
+    fs.backups = backup_regions(blocks, groups, gdt);
+    for &(start, len) in &fs.backups {
+        fs.used.push((start as u32, len as u32));
+    }
     fs.finish(Some(blocks as u32), true)
+}
+
+/// Whether group `group` holds a backup superblock under `sparse_super`:
+/// group 1 and the powers of 3, 5 and 7.
+pub(crate) fn has_backup(group: u64) -> bool {
+    if group <= 1 {
+        return group == 1;
+    }
+    [3, 5, 7].iter().any(|&base| {
+        let mut power = base;
+        while power < group {
+            power *= base;
+        }
+        power == group
+    })
+}
+
+/// Blocks each backup takes, `(start, len)`: a superblock and the group
+/// descriptors, at the start of its group, within the file system.
+fn backup_regions(blocks: u64, groups: u64, gdt: u32) -> Vec<(u64, u64)> {
+    (1..groups)
+        .filter(|&group| has_backup(group))
+        .map(|group| (group * u64::from(BLOCKS_PER_GROUP), 1 + u64::from(gdt)))
+        .filter(|&(start, len)| start + len <= blocks)
+        .collect()
 }
 
 /// Blocks the descriptors of `groups` groups take.
@@ -273,6 +303,9 @@ struct Builder<'s, S: Sink> {
     label: [u8; 16],
     /// Blocks reserved after the superblock for group descriptors.
     gdt_reserved: u32,
+    /// Backup superblocks and descriptors, `(start, len)` in order; nothing
+    /// else may go there. Empty without `sparse_super`.
+    backups: Vec<(u64, u64)>,
     /// Next free block.
     cursor: u64,
     /// Every allocated run of blocks, `(start, len)`.
@@ -298,6 +331,7 @@ impl<'s, S: Sink> Builder<'s, S> {
             uuid: options.uuid,
             label,
             gdt_reserved,
+            backups: Vec::new(),
             cursor: 1 + u64::from(gdt_reserved),
             used: Vec::new(),
             inodes: Vec::new(),
@@ -328,7 +362,15 @@ impl<'s, S: Sink> Builder<'s, S> {
     }
 
     fn alloc(&mut self, blocks: u64) -> io::Result<u32> {
-        let start = self.cursor;
+        let mut start = self.cursor;
+        // Past any backup the run would overlap.
+        while let Some(&(at, len)) = self
+            .backups
+            .iter()
+            .find(|&&(at, len)| start < at + len && at < start + blocks)
+        {
+            start = at + len;
+        }
         let end = start + blocks;
         if end >= MAX_BLOCKS {
             return Err(invalid("the file system would exceed 16 TiB"));
@@ -637,8 +679,16 @@ impl<'s, S: Sink> Builder<'s, S> {
             label: self.label,
             hash_seed: *uuid::Uuid::new_v4().as_bytes(),
             created: self.created,
+            sparse_super: !self.backups.is_empty(),
         };
-        self.sink.write_at(1024, &superblock.encode())?;
+        self.sink.write_at(1024, &superblock.encode(0))?;
+        for (start, _) in self.backups.clone() {
+            let group = u16::try_from(start / u64::from(BLOCKS_PER_GROUP))
+                .map_err(|_| invalid("too many groups for backups"))?;
+            self.sink
+                .write_at(start * BLOCK_BYTES, &superblock.encode(group))?;
+            self.write_block(start as u32 + 1, &table)?;
+        }
         Ok(Report {
             bytes: blocks * BLOCK_BYTES,
             inodes: self.inodes.len() as u32,
@@ -743,11 +793,34 @@ impl<'s, S: Sink> Builder<'s, S> {
     }
 
     fn write_journal(&mut self, blocks: u32) -> io::Result<u32> {
-        let start = self.alloc(u64::from(blocks))?;
+        // In the gaps between backups when there are any.
+        let mut runs = Vec::new();
+        let mut left = u64::from(blocks);
+        while left > 0 {
+            let next_backup = self
+                .backups
+                .iter()
+                .map(|&(at, len)| (at, at + len))
+                .find(|&(_, end)| end > self.cursor);
+            let room = match next_backup {
+                Some((at, end)) if at <= self.cursor => {
+                    self.cursor = end;
+                    continue;
+                }
+                Some((at, _)) => at - self.cursor,
+                None => left,
+            };
+            let take = left
+                .min(room)
+                .min(u64::from(layout::MAX_EXTENT_BLOCKS) * 64);
+            runs.push((self.alloc(take)?, take as u32));
+            left -= take;
+        }
+        let start = runs[0].0;
         self.write_block(start, &layout::journal_superblock(blocks, &self.uuid))?;
         let mut journal = Inode::new(mode::FILE | 0o600, self.created);
         journal.size = u64::from(blocks) * BLOCK_BYTES;
-        journal.data = Data::Runs(vec![(start, blocks)]);
+        journal.data = Data::Runs(runs);
         *self.inode(JOURNAL_INO) = journal;
         Ok(blocks)
     }

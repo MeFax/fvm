@@ -40,10 +40,38 @@ pub fn from_tar(tar: &Path, dest: &Path, entries: u64) -> Result<(), ImageError>
 }
 
 /// Creates an empty ext4 disk of `bytes`, with a journal, for a VM's
-/// writable layer. Unwritten space costs nothing on the host.
+/// writable layer. Unwritten space costs nothing on the host, and the disk
+/// can later [`grow`].
 pub fn blank(dest: &Path, bytes: u64) -> Result<(), ImageError> {
     let options = Options::new(RW_LABEL);
-    write(dest, bytes, |sink| ext4::blank(bytes, sink, &options))
+    write(dest, bytes.max(GROWABLE_TO), |sink| {
+        ext4::blank(bytes, sink, &options)
+    })
+}
+
+/// How far a writable disk can grow: a VHD sets its block table aside at
+/// creation (half a megabyte for this much); raw files grow freely.
+const GROWABLE_TO: u64 = 256 << 30;
+
+/// Grows the disk at `dest` to `bytes`; the guest grows the file system on
+/// it at the next boot.
+pub fn grow(dest: &Path, bytes: u64) -> Result<(), ImageError> {
+    #[cfg(windows)]
+    let result = fvm_disk::vhd::grow(dest, bytes);
+    #[cfg(not(windows))]
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dest)
+        .and_then(|file| {
+            if bytes < file.metadata()?.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "disks only grow",
+                ));
+            }
+            file.set_len(bytes)
+        });
+    result.map_err(|err| ImageError::Tool(format!("cannot grow {}: {err}", dest.display())))
 }
 
 /// The disk format of this host.

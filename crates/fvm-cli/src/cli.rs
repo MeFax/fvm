@@ -54,6 +54,9 @@ pub(crate) enum Command {
     /// List VMs.
     #[command(visible_alias = "ps")]
     Ls(LsArgs),
+    /// Change a VM's CPUs, memory, disk, policies or labels:
+    /// `fvm set lab --mem 8G --disk 40G`.
+    Set(SetArgs),
     /// Start stopped VMs.
     Start(VmsArgs),
     /// Stop running VMs.
@@ -249,6 +252,52 @@ pub(crate) struct CpArgs {
     /// Destination: a local path or VM:PATH. An existing directory, or a
     /// path ending in `/`, receives the copy; any other path becomes it.
     pub(crate) destination: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct SetArgs {
+    /// VM name or id.
+    pub(crate) vm: String,
+    /// Virtual CPUs; a running VM gets them at its next start.
+    #[arg(long)]
+    pub(crate) cpus: Option<u32>,
+    /// Memory, e.g. 4G; a running VM gets it at its next start.
+    #[arg(long)]
+    pub(crate) mem: Option<ByteSize>,
+    /// Grow the writable disk to this size, e.g. 40G; the VM must be
+    /// stopped, and the file system grows at its next start.
+    #[arg(long)]
+    pub(crate) disk: Option<ByteSize>,
+    /// Remove the VM this long from now, or `none` to keep it.
+    #[arg(long, value_name = "DURATION|none")]
+    pub(crate) ttl: Option<Lifetime>,
+    /// Stop the VM after idling this long, or `none`.
+    #[arg(long, value_name = "DURATION|none")]
+    pub(crate) idle_stop: Option<Lifetime>,
+    /// When the daemon starts the VM again by itself.
+    #[arg(long, value_enum)]
+    pub(crate) restart: Option<RestartArg>,
+    /// Add or change a label (KEY=VALUE). Repeatable.
+    #[arg(short, long = "label", value_name = "KEY=VALUE")]
+    pub(crate) labels: Vec<String>,
+    /// Remove a label. Repeatable.
+    #[arg(long = "unlabel", value_name = "KEY")]
+    pub(crate) unlabels: Vec<String>,
+}
+
+/// A duration, or `none` (0) to switch a timer off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Lifetime(pub(crate) u64);
+
+impl std::str::FromStr for Lifetime {
+    type Err = fvm_core::duration::InvalidDuration;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "none" | "0" => Ok(Self(0)),
+            text => text.parse::<HumanDuration>().map(|d| Self(d.as_secs())),
+        }
+    }
 }
 
 #[derive(Debug, Args)]

@@ -35,6 +35,7 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Connect(args) => port::connect_stdio(args).await,
         Command::SshConfig(args) => ssh::ssh_config(args, json).await,
         Command::Ls(args) => vm::list(args, json).await,
+        Command::Set(args) => vm::set(args, json).await,
         Command::Start(args) => vm::start(args, json).await,
         Command::Stop(args) => vm::stop(args, json).await,
         Command::Rm(args) => vm::remove(args, json).await,

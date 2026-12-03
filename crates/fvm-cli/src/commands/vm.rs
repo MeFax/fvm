@@ -4,9 +4,11 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fvm_core::resources::ByteSize;
-use fvm_proto::daemon::v1::{ListVmsRequest, RemoveVmRequest, StopVmRequest, Vm, VmRef};
+use fvm_proto::daemon::v1::{
+    self as api, ListVmsRequest, RemoveVmRequest, StopVmRequest, UpdateVmRequest, Vm, VmRef,
+};
 
-use crate::cli::{LsArgs, RmArgs, StopArgs, VmArg, VmsArgs};
+use crate::cli::{LsArgs, RestartArg, RmArgs, SetArgs, StopArgs, VmArg, VmsArgs};
 use crate::commands::{connect, parse_labels};
 use crate::error::CliError;
 use crate::output::{self, VmView};
@@ -175,4 +177,43 @@ fn age(created_unix: i64) -> String {
         s if s < 86_400 => format!("{}h ago", s / 3600),
         s => format!("{}d ago", s / 86_400),
     }
+}
+
+pub(crate) async fn set(args: SetArgs, json: bool) -> Result<ExitCode, CliError> {
+    let mut daemon = connect().await?;
+    let restarts = args.cpus.is_some() || args.mem.is_some();
+    let vm = daemon
+        .update_vm(UpdateVmRequest {
+            vm: args.vm,
+            cpus: args.cpus,
+            memory_bytes: args.mem.map(ByteSize::bytes),
+            disk_bytes: args.disk.map(ByteSize::bytes),
+            ttl_seconds: args.ttl.map(|ttl| ttl.0),
+            idle_stop_seconds: args.idle_stop.map(|idle| idle.0),
+            restart: args.restart.map(|restart| {
+                match restart {
+                    RestartArg::No => api::RestartPolicy::Unspecified,
+                    RestartArg::OnFailure => api::RestartPolicy::OnFailure,
+                    RestartArg::Always => api::RestartPolicy::Always,
+                }
+                .into()
+            }),
+            set_labels: parse_labels(&args.labels)?,
+            remove_labels: args.unlabels,
+        })
+        .await
+        .map_err(CliError::daemon("change the VM"))?
+        .into_inner();
+    if json {
+        output::json(&VmView::from(&vm))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("{}", vm.name);
+    if restarts && vm.state == i32::from(api::VmState::Running) {
+        eprintln!(
+            "the new CPUs and memory apply at its next start: `fvm stop {0}` then `fvm start {0}`",
+            vm.name
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }

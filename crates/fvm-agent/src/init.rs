@@ -120,7 +120,8 @@ fn switch_root(device: &str, fs_type: &str, rw_device: Option<&str>) -> io::Resu
     match rw_device {
         Some(rw) => {
             wait_for_device(rw)?;
-            mount_fs(rw, RW, "ext4", nosuid_nodev(), None)?
+            mount_fs(rw, RW, "ext4", nosuid_nodev(), None)?;
+            grow_filesystem(rw, RW);
         }
         None => mount_fs("tmpfs", RW, "tmpfs", nosuid_nodev(), Some(c"mode=0755"))?,
     }
@@ -149,6 +150,53 @@ fn switch_root(device: &str, fs_type: &str, rw_device: Option<&str>) -> io::Resu
     rustix::process::chroot(".")?;
     rustix::process::chdir("/")?;
     Ok(())
+}
+
+/// Grows the ext4 file system mounted at `mount` to fill `device`, after
+/// the host enlarged the disk (`fvm set --disk`). Online, so the image needs
+/// no tool for it; a file system that fills its disk already is left as it
+/// is. Failing only costs the new space, so it is logged, not fatal.
+fn grow_filesystem(device: &str, mount: &str) {
+    /// `BLKGETSIZE64`: a block device's size in bytes.
+    const BLKGETSIZE64: libc::Ioctl = 0x8008_1272_u32 as libc::Ioctl;
+    /// `EXT4_IOC_RESIZE_FS`: grow a mounted ext4 file system to a block count.
+    const EXT4_IOC_RESIZE_FS: libc::Ioctl = 0x4008_6610;
+
+    let result = (|| -> io::Result<()> {
+        let disk = fs::File::open(device)?;
+        let mut bytes: u64 = 0;
+        // SAFETY: BLKGETSIZE64 writes one u64 to the pointer.
+        if unsafe {
+            libc::ioctl(
+                std::os::fd::AsRawFd::as_raw_fd(&disk),
+                BLKGETSIZE64,
+                &mut bytes,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let stats = rustix::fs::statvfs(mount)?;
+        let block = stats.f_frsize.max(1);
+        let target: u64 = bytes / block;
+        let root = fs::File::open(mount)?;
+        // SAFETY: the ioctl reads one u64 from the pointer. The kernel
+        // returns at once when the size is unchanged.
+        if unsafe {
+            libc::ioctl(
+                std::os::fd::AsRawFd::as_raw_fd(&root),
+                EXT4_IOC_RESIZE_FS,
+                &target,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })();
+    if let Err(err) = result {
+        eprintln!("fvm-agent: cannot grow the writable file system: {err}");
+    }
 }
 
 /// Waits for a disk to appear. virtio disks exist before init runs; SCSI

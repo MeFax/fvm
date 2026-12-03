@@ -6,7 +6,7 @@ use fvm_proto::daemon::v1::daemon_server::Daemon;
 use fvm_proto::daemon::v1::{
     CreateVmRequest, HelloRequest, HelloResponse, HoldEvent, ListVmsRequest, ListVmsResponse,
     PortRequest, RemoveVmRequest, RemoveVmResponse, ShutdownRequest, ShutdownResponse,
-    StopVmRequest, Vm, VmRef,
+    StopVmRequest, UpdateVmRequest, Vm, VmRef,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
@@ -102,6 +102,12 @@ impl Daemon for DaemonService {
             }
         });
         Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    async fn update_vm(&self, request: Request<UpdateVmRequest>) -> Result<Response<Vm>, Status> {
+        Ok(Response::new(
+            self.manager.update(request.into_inner()).await?,
+        ))
     }
 
     async fn add_port(&self, request: Request<PortRequest>) -> Result<Response<Vm>, Status> {

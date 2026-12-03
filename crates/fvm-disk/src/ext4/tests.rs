@@ -134,3 +134,9 @@ fn inode_counts_fit_whole_table_blocks() {
     assert_eq!(inodes_per_group(100, 3), Some(48));
     assert_eq!(inodes_per_group(40_000, 1), None);
 }
+
+#[test]
+fn backups_sit_in_group_one_and_powers_of_three_five_and_seven() {
+    let groups: Vec<u64> = (0..100).filter(|&g| super::has_backup(g)).collect();
+    assert_eq!(groups, [1, 3, 5, 7, 9, 25, 27, 49, 81]);
+}

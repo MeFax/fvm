@@ -388,6 +388,77 @@ impl Manager {
         Ok(self.describe(&state.record, &live_of(&state)))
     }
 
+    /// Changes resources, policies and labels. CPUs and memory of a running
+    /// VM take effect at its next start; the disk grows only while it is
+    /// stopped.
+    pub(crate) async fn update(
+        &self,
+        request: api::UpdateVmRequest,
+    ) -> Result<api::Vm, DaemonError> {
+        let invalid = |message: &str| DaemonError::InvalidSpec(message.to_owned());
+        let slot = self.resolve(&request.vm)?;
+        let mut state = slot.state.lock().await;
+        let mut spec = state.record.spec.clone();
+        if let Some(cpus) = request.cpus {
+            if cpus == 0 {
+                return Err(invalid("a VM needs at least one CPU"));
+            }
+            spec.cpus = cpus;
+        }
+        if let Some(memory) = request.memory_bytes {
+            if memory < 64 << 20 {
+                return Err(invalid("a VM needs at least 64M of memory"));
+            }
+            spec.memory_bytes = memory;
+        }
+        if let Some(disk) = request.disk_bytes
+            && disk != spec.disk_bytes
+        {
+            if state.record.state.is_active() {
+                return Err(invalid("stop the VM to grow its disk"));
+            }
+            if spec.disk_bytes == 0 {
+                return Err(invalid(
+                    "this VM keeps its writes in memory; it has no disk to grow",
+                ));
+            }
+            if disk < spec.disk_bytes {
+                return Err(invalid("disks only grow"));
+            }
+            let path = self.store.vm_dir(&state.record.id).join(RW_DISK);
+            fvm_image::ext4::grow(&path, disk).map_err(|err| invalid(&err.to_string()))?;
+            spec.disk_bytes = disk;
+        }
+        if let Some(ttl) = request.ttl_seconds {
+            // From now on, whatever the VM's age.
+            let age =
+                u64::try_from(now_unix().saturating_sub(state.record.created_unix)).unwrap_or(0);
+            spec.ttl_seconds = if ttl == 0 { 0 } else { age.saturating_add(ttl) };
+        }
+        if let Some(idle) = request.idle_stop_seconds {
+            spec.idle_stop_seconds = idle;
+        }
+        if let Some(restart) = request.restart {
+            spec.restart = match api::RestartPolicy::try_from(restart) {
+                Ok(api::RestartPolicy::Unspecified) => Restart::No,
+                Ok(api::RestartPolicy::OnFailure) => Restart::OnFailure,
+                Ok(api::RestartPolicy::Always) => Restart::Always,
+                Err(_) => return Err(invalid("unknown restart policy")),
+            };
+            if spec.ephemeral && spec.restart != Restart::No {
+                return Err(invalid("a VM removed when it stops cannot be restarted"));
+            }
+        }
+        for key in &request.remove_labels {
+            spec.labels.remove(key);
+        }
+        spec.labels.extend(request.set_labels);
+        state.record.spec = spec;
+        self.store.save(&state.record)?;
+        tracing::info!(vm = %state.record.name, "updated");
+        Ok(self.describe(&state.record, &live_of(&state)))
+    }
+
     pub(crate) async fn get(&self, reference: &str) -> Result<api::Vm, DaemonError> {
         let slot = self.resolve(reference)?;
         let state = slot.state.lock().await;

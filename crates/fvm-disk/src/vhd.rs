@@ -138,6 +138,55 @@ impl Sink for DynamicVhd {
     }
 }
 
+/// Grows the dynamic VHD at `path` to `size` bytes, as far as its block
+/// table reaches; the file system inside is grown by the guest. Shrinking is
+/// refused.
+pub fn grow(path: &Path, size: u64) -> io::Result<()> {
+    use std::io::Read;
+    let size = size.next_multiple_of(SECTOR);
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let mut head = [0u8; 1536];
+    file.read_exact(&mut head)?;
+    if &head[0..8] != b"conectix" || &head[512..520] != b"cxsparse" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a dynamic VHD",
+        ));
+    }
+    let field = |at: usize| u64::from_be_bytes(head[at..at + 8].try_into().unwrap_or([0; 8]));
+    let current = field(48);
+    let entries = u32::from_be_bytes(head[540..544].try_into().unwrap_or([0; 4]));
+    let capacity = u64::from(entries) * BLOCK;
+    if size < current {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "disks only grow",
+        ));
+    }
+    if size > capacity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("this disk can grow to {} GiB at most", capacity >> 30),
+        ));
+    }
+    let mut footer = [0u8; 512];
+    footer.copy_from_slice(&head[0..512]);
+    footer[48..56].copy_from_slice(&size.to_be_bytes());
+    let (cylinders, heads, sectors) = geometry(size);
+    footer[56..58].copy_from_slice(&cylinders.to_be_bytes());
+    footer[58] = heads;
+    footer[59] = sectors;
+    footer[64..68].fill(0);
+    let sum = checksum(&footer);
+    footer[64..68].copy_from_slice(&sum.to_be_bytes());
+    let end = file.metadata()?.len();
+    file.seek(SeekFrom::Start(end - SECTOR))?;
+    file.write_all(&footer)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&footer)?;
+    file.sync_all()
+}
+
 /// The footer of a dynamic disk of `size` bytes.
 fn footer(size: u64, timestamp: u32, unique_id: [u8; 16]) -> [u8; 512] {
     let mut footer = [0u8; 512];
@@ -238,6 +287,30 @@ mod tests {
             u32::from_be_bytes(footer[64..68].try_into().expect("4")),
             checksum(&zeroed)
         );
+    }
+
+    #[test]
+    fn grows_within_its_table() {
+        let path = std::env::temp_dir().join(format!("fvm-vhd-grow-{}.vhd", std::process::id()));
+        let mut disk = DynamicVhd::create(&path, 4 << 30).expect("create");
+        disk.write_at(0, b"data").expect("write");
+        disk.finish(1 << 30).expect("finish");
+
+        grow(&path, 3 << 30).expect("grow");
+        let bytes = std::fs::read(&path).expect("read");
+        let size_of = |footer: &[u8]| u64::from_be_bytes(footer[48..56].try_into().expect("8"));
+        assert_eq!(size_of(&bytes[0..512]), 3 << 30);
+        assert_eq!(size_of(&bytes[bytes.len() - 512..]), 3 << 30);
+        let mut zeroed = [0u8; 512];
+        zeroed.copy_from_slice(&bytes[0..512]);
+        zeroed[64..68].fill(0);
+        assert_eq!(
+            u32::from_be_bytes(bytes[64..68].try_into().expect("4")),
+            checksum(&zeroed)
+        );
+        assert!(grow(&path, 5 << 30).is_err(), "past the table");
+        assert!(grow(&path, 2 << 30).is_err(), "shrinking");
+        std::fs::remove_file(&path).expect("cleanup");
     }
 
     #[test]
