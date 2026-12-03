@@ -18,11 +18,13 @@ pub mod ext4;
 pub mod flatten;
 pub mod library;
 mod pull;
+mod search;
 mod store;
 
 use thiserror::Error;
 
 pub use crate::pull::PullEvent;
+pub use crate::search::{SearchResult, search};
 pub use crate::store::{ImageInfo, ImageStore};
 
 /// Image store failure.

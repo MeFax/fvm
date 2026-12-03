@@ -941,6 +941,7 @@ dependencies = [
  "fvm-disk",
  "hex",
  "oci-client",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",

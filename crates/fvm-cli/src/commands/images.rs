@@ -190,3 +190,58 @@ fn short_digest(digest: &str) -> String {
         .take(12)
         .collect()
 }
+
+#[derive(serde::Serialize)]
+struct SearchView {
+    name: String,
+    description: String,
+    stars: u64,
+    official: bool,
+    library: bool,
+}
+
+pub(crate) async fn search(args: crate::cli::SearchArgs, json: bool) -> Result<ExitCode, CliError> {
+    let results = fvm_image::search(&args.query, args.limit).await?;
+    if json {
+        let views: Vec<SearchView> = results
+            .into_iter()
+            .map(|r| SearchView {
+                name: r.name,
+                description: r.description,
+                stars: r.stars,
+                official: r.official,
+                library: r.library,
+            })
+            .collect();
+        output::json(&views)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let rows: Vec<Vec<String>> = results
+        .iter()
+        .map(|r| {
+            let mark = if r.library {
+                "library"
+            } else if r.official {
+                "official"
+            } else {
+                ""
+            };
+            let mut description: String = r.description.chars().take(60).collect();
+            if r.description.chars().count() > 60 {
+                description.push('…');
+            }
+            vec![
+                r.name.clone(),
+                if r.library {
+                    "-".to_owned()
+                } else {
+                    r.stars.to_string()
+                },
+                mark.to_owned(),
+                description,
+            ]
+        })
+        .collect();
+    output::table(&["NAME", "STARS", "", "DESCRIPTION"], &rows);
+    Ok(ExitCode::SUCCESS)
+}

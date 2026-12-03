@@ -51,6 +51,7 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Events(args) => vm::events(args, json).await,
         Command::Inspect(args) => vm::inspect(args).await,
         Command::Images(args) => images::list(&args, json),
+        Command::Search(args) => images::search(args, json).await,
         Command::Pull(args) => images::pull(args, json).await,
         Command::Rmi(args) => images::remove(args, json),
         Command::Setup => setup::setup(json).await,

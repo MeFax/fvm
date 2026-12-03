@@ -87,6 +87,8 @@ pub(crate) enum Command {
     Inspect(VmArg),
     /// List local images; with --library, the distributions fvm offers.
     Images(ImagesListArgs),
+    /// Find images on Docker Hub (and in fvm's library): `fvm search nmap`.
+    Search(SearchArgs),
     /// Pull an image from a registry: `alpine`, `debian:13`, `kali`,
     /// `kalilinux/kali-rolling`, `ghcr.io/owner/image:tag`.
     Pull(ImageArg),
@@ -416,6 +418,15 @@ pub(crate) struct LsArgs {
 pub(crate) struct ImageArg {
     /// Image reference.
     pub(crate) image: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct SearchArgs {
+    /// What to look for.
+    pub(crate) query: String,
+    /// Most Docker Hub results to show.
+    #[arg(long, default_value_t = 25)]
+    pub(crate) limit: usize,
 }
 
 #[derive(Debug, Args)]
