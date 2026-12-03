@@ -37,6 +37,28 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  sdk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The tests run against a real fvm only with FVM_SDK_TEST=1; here they
+      # check that the packages load and type-check.
+      - name: Python
+        working-directory: sdk/python
+        run: python3 -m unittest discover -s tests
+
+      - name: TypeScript
+        working-directory: sdk/typescript
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npx tsc -p tsconfig.test.json --noEmit
+
   windows:
     runs-on: windows-latest
     steps:

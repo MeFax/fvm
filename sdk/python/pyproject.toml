@@ -1,0 +1,15 @@
+[project]
+name = "fvm"
+version = "0.0.1"
+description = "Drive fvm, fast isolated Linux VMs, from Python"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Proprietary" }
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["fvm"]
