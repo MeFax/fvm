@@ -1,7 +1,7 @@
 //! `fvm cp`: copy files between this machine and a VM, as tar streams.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use fvm_proto::agent::v1::{CopyInRequest, CopyOutRequest, copy_in_request};
@@ -124,11 +124,13 @@ async fn download(
         .await
         .map_err(CliError::agent("send the files"))?
         .into_inner();
-    std::fs::create_dir_all(&destination)?;
 
+    // Files from the VM are untrusted: entries that would land outside the
+    // destination are skipped.
     let (tx, rx) = mpsc::channel(QUEUE);
-    let unpacker =
-        tokio::task::spawn_blocking(move || unpack(ChannelReader::new(rx), &destination));
+    let unpacker = tokio::task::spawn_blocking(move || {
+        fvm_transport::archive::unpack(ChannelReader::new(rx), &destination)
+    });
     while let Some(chunk) = stream
         .message()
         .await
@@ -142,21 +144,6 @@ async fn download(
     Ok(unpacker
         .await
         .map_err(|err| std::io::Error::other(err.to_string()))??)
-}
-
-/// Unpacks a tar stream into `destination`, skipping entries that would
-/// land outside it. Files from the VM are untrusted.
-fn unpack(reader: ChannelReader, destination: &Path) -> std::io::Result<u64> {
-    let mut archive = tar::Archive::new(reader);
-    archive.set_preserve_permissions(true);
-    archive.set_overwrite(true);
-    let mut count = 0;
-    for entry in archive.entries()? {
-        if entry?.unpack_in(destination)? {
-            count += 1;
-        }
-    }
-    Ok(count)
 }
 
 #[cfg(test)]

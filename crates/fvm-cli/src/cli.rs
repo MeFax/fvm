@@ -205,7 +205,8 @@ pub(crate) struct ExecArgs {
 pub(crate) struct CpArgs {
     /// Source: a local path or VM:PATH.
     pub(crate) source: String,
-    /// Destination directory: a local path or VM:PATH.
+    /// Destination: a local path or VM:PATH. An existing directory, or a
+    /// path ending in `/`, receives the copy; any other path becomes it.
     pub(crate) destination: String,
 }
 

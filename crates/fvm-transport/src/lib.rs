@@ -9,6 +9,7 @@ use std::io;
 
 use thiserror::Error;
 
+pub mod archive;
 pub mod blocking;
 pub mod host;
 #[cfg(windows)]

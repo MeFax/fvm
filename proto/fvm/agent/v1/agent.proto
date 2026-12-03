@@ -30,7 +30,8 @@ service Agent {
   // Streams a tar archive of a guest path.
   rpc CopyOut(CopyOutRequest) returns (stream Chunk);
 
-  // Unpacks a tar archive into a guest directory. The first request carries
+  // Unpacks a tar archive at a guest path, as `cp` would: into it when it is
+  // a directory or ends in `/`, as it otherwise. The first request carries
   // `destination`; the following ones carry the archive bytes.
   rpc CopyIn(stream CopyInRequest) returns (CopyInResponse);
 }
@@ -65,7 +66,7 @@ message Chunk {
 
 message CopyInRequest {
   oneof msg {
-    // Absolute guest directory to unpack into; created when missing.
+    // Absolute guest path: a directory to copy into, or the copy's new name.
     string destination = 1;
     bytes data = 2;
   }

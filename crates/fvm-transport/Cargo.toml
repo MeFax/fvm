@@ -11,6 +11,7 @@ publish.workspace = true
 fvm-core.workspace = true
 futures.workspace = true
 hyper-util.workspace = true
+tar.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time", "sync"] }
 tonic.workspace = true

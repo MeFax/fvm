@@ -978,6 +978,7 @@ dependencies = [
  "fvm-core",
  "fvm-windows",
  "hyper-util",
+ "tar",
  "thiserror",
  "tokio",
  "tokio-vsock",

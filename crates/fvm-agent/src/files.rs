@@ -176,28 +176,16 @@ pub(crate) fn copy_out(path: &str) -> Result<mpsc::Receiver<Result<Chunk, Status
     Ok(rx)
 }
 
-/// Unpacks a tar stream into `destination`. Entries that would land outside
-/// it (absolute paths, `..`, symlink tricks) are skipped by the tar crate.
+/// Unpacks a tar stream at `destination`, as `cp` would place it (see
+/// [`fvm_transport::archive`]).
 pub(crate) async fn copy_in(
     destination: &str,
     chunks: mpsc::Receiver<Vec<u8>>,
 ) -> Result<u64, Status> {
     let destination = absolute_guest_path(destination)?;
-    tokio::fs::create_dir_all(&destination)
-        .await
-        .map_err(|err| Status::internal(format!("{}: {err}", destination.display())))?;
     let task = tokio::task::spawn_blocking(move || {
-        let reader = ChannelReader::new(chunks);
-        let mut archive = tar::Archive::new(reader);
-        archive.set_preserve_permissions(true);
-        archive.set_overwrite(true);
-        let mut count = 0;
-        for entry in archive.entries()? {
-            if entry?.unpack_in(&destination)? {
-                count += 1;
-            }
-        }
-        Ok::<_, io::Error>(count)
+        fvm_transport::archive::unpack(ChannelReader::new(chunks), &destination)
+            .map_err(|err| format!("{}: {err}", destination.display()))
     });
     task.await
         .map_err(|err| Status::internal(err.to_string()))?
