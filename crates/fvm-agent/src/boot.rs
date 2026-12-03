@@ -19,6 +19,8 @@ pub(crate) struct BootParams {
     pub(crate) rw: Option<String>,
     /// Network addressing; `None` when the VM has no network.
     pub(crate) network: Option<Ipv4Config>,
+    /// Take the address from the network's DHCP server (`bridge` mode).
+    pub(crate) dhcp: bool,
     /// The VM has no network device: bridge a TAP device over vsock.
     pub(crate) net_over_vsock: bool,
     /// First boot of a fork: new machine id and SSH host keys.
@@ -33,6 +35,7 @@ impl BootParams {
             hostname: None,
             rw: None,
             network: None,
+            dhcp: false,
             net_over_vsock: false,
             reidentify: false,
         };
@@ -43,6 +46,7 @@ impl BootParams {
                 key::ROOT_FS => value.clone_into(&mut params.root_fs),
                 key::HOSTNAME => params.hostname = Some(value.to_owned()),
                 key::RW => params.rw = Some(value.to_owned()),
+                key::IP if value == "dhcp" => params.dhcp = true,
                 key::IP => cidr = net::parse_cidr(value),
                 key::GATEWAY => gateway = value.parse::<Ipv4Addr>().ok(),
                 key::DNS => dns = value.parse::<Ipv4Addr>().ok(),
@@ -77,6 +81,13 @@ mod tests {
     #[test]
     fn empty_cmdline_stays_in_initramfs() {
         assert_eq!(BootParams::from_cmdline("quiet").root, None);
+    }
+
+    #[test]
+    fn bridged_guests_ask_dhcp() {
+        let params = BootParams::from_cmdline("fvm.ip=dhcp fvm.hostname=lab");
+        assert!(params.dhcp);
+        assert_eq!(params.network, None);
     }
 
     #[test]

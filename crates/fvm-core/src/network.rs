@@ -26,6 +26,9 @@ pub enum NetworkMode {
     /// Unfiltered: the guest reaches whatever the host can, and the gateway
     /// address leads to services on the host's loopback.
     Open,
+    /// A TAP device on a bridge of the host (Linux): the guest is one more
+    /// machine on that network, addressed by its DHCP server.
+    Bridge,
 }
 
 /// The guest's IPv4 configuration.
@@ -128,11 +131,68 @@ pub enum NetworkAttachment {
         /// Socket of the backend.
         socket: PathBuf,
     },
+    /// An open TAP device, which the VMM inherits.
+    TapFd {
+        /// The descriptor, open in this process.
+        fd: i32,
+        /// The guest's MAC address.
+        mac: [u8; 6],
+    },
+}
+
+/// A MAC address as `02:ab:cd:ef:01:23`.
+pub fn format_mac(mac: [u8; 6]) -> String {
+    mac.iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// A stable, locally administered MAC address for a VM, from its id, so
+/// a DHCP server hands a restarted VM the same address.
+pub fn mac_for(id: &str) -> [u8; 6] {
+    let mut mac = [0x02, 0, 0, 0, 0, 0];
+    let bytes = id.as_bytes();
+    for (index, slot) in mac.iter_mut().skip(1).enumerate() {
+        let pair = bytes.get(index * 2..index * 2 + 2).unwrap_or(b"00");
+        *slot = std::str::from_utf8(pair)
+            .ok()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            .unwrap_or_else(|| {
+                pair.iter()
+                    .fold(0u8, |acc, byte| acc.wrapping_mul(31) ^ byte)
+            });
+    }
+    mac
+}
+
+/// Whether `name` can be a Linux network interface: 1 to 15 bytes, none of
+/// them `/`, whitespace or `:`.
+pub fn valid_interface_name(name: &str) -> bool {
+    (1..=15).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && !name
+            .bytes()
+            .any(|byte| byte == b'/' || byte == b':' || byte.is_ascii_whitespace() || byte < 0x20)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macs_are_local_and_stable() {
+        assert_eq!(
+            mac_for("b2b10bbbc9b6"),
+            [0x02, 0xb2, 0xb1, 0x0b, 0xbb, 0xc9]
+        );
+        assert_eq!(format_mac(mac_for("b2b10bbbc9b6")), "02:b2:b1:0b:bb:c9");
+        assert_eq!(mac_for("zz")[0], 0x02);
+        assert!(valid_interface_name("br0"));
+        assert!(!valid_interface_name("a/b"));
+        assert!(!valid_interface_name("sixteen-chars-xx"));
+    }
 
     #[test]
     fn parses_port_forwards() {

@@ -58,6 +58,7 @@ impl From<&api::Vm> for VmView {
         let network = match api::NetworkMode::try_from(spec.network) {
             Ok(api::NetworkMode::Open) => "open",
             Ok(api::NetworkMode::None) => "none",
+            Ok(api::NetworkMode::Bridge) => "bridge",
             _ => "nat",
         };
         let ports = spec

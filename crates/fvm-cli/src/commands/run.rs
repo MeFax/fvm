@@ -144,7 +144,11 @@ fn vm_spec(args: &RunArgs, ephemeral: bool) -> Result<api::VmSpec, CliError> {
 }
 
 fn resource_spec(resources: &ResourceArgs) -> Result<api::VmSpec, CliError> {
-    let mode = NetworkMode::from(resources.net);
+    let mode = match (&resources.bridge, NetworkMode::from(resources.net)) {
+        // `--bridge br0` alone means `--net bridge --bridge br0`.
+        (Some(_), NetworkMode::Nat) => NetworkMode::Bridge,
+        (_, mode) => mode,
+    };
     let capture = resources
         .capture
         .as_deref()
@@ -159,8 +163,10 @@ fn resource_spec(resources: &ResourceArgs) -> Result<api::VmSpec, CliError> {
             NetworkMode::Nat => api::NetworkMode::Nat,
             NetworkMode::Open => api::NetworkMode::Open,
             NetworkMode::None => api::NetworkMode::None,
+            NetworkMode::Bridge => api::NetworkMode::Bridge,
         }
         .into(),
+        bridge: resources.bridge.clone().unwrap_or_default(),
         ports: resources
             .publish
             .iter()

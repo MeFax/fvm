@@ -51,7 +51,7 @@ impl Passt {
     }
 
     /// Starts passt for one VM and waits until its socket accepts the VMM.
-    pub async fn start(&self, spec: &NetworkSpec) -> Result<PasstNetwork, NetworkError> {
+    pub async fn start(&self, spec: &NetworkSpec) -> Result<crate::Network, NetworkError> {
         let socket = spec.state_dir.join(file::SOCKET);
         let log_path = spec.state_dir.join(file::LOG);
         tokio::fs::create_dir_all(&spec.state_dir).await?;
@@ -73,7 +73,7 @@ impl Passt {
                 filter.attach(&mut command);
                 Some(filter)
             }
-            NetworkMode::Open | NetworkMode::None => None,
+            NetworkMode::Open | NetworkMode::None | NetworkMode::Bridge => None,
         };
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
@@ -101,11 +101,11 @@ impl Passt {
         let deadline = Instant::now() + STARTUP_TIMEOUT;
         loop {
             if is_socket(&socket).await {
-                return Ok(PasstNetwork {
+                return Ok(crate::Network::Passt(PasstNetwork {
                     _child: child,
                     _egress: egress,
                     attachment: NetworkAttachment::VhostUser { socket },
-                });
+                }));
             }
             let exited = child.try_wait()?.is_some();
             if exited || Instant::now() >= deadline {
@@ -176,6 +176,11 @@ fn arguments(spec: &NetworkSpec, socket: &Path) -> Result<Vec<OsString>, Network
         // Without this, the gateway address would lead to the host's
         // loopback and expose every local service to the guest.
         NetworkMode::Nat => args.push("--no-map-gw".into()),
+        NetworkMode::Bridge => {
+            return Err(NetworkError::Bridge(
+                "bridge mode uses a TAP device, not passt".to_owned(),
+            ));
+        }
         NetworkMode::Open => {
             args.extend([
                 "--map-host-loopback".into(),

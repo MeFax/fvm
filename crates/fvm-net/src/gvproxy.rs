@@ -75,6 +75,11 @@ impl GvProxy {
         if spec.mode == NetworkMode::None {
             return Err(NetworkError::NothingToStart);
         }
+        if spec.mode == NetworkMode::Bridge {
+            return Err(NetworkError::Bridge(
+                "bridge mode needs a Linux host for now; use open, or publish ports".to_owned(),
+            ));
+        }
         std::fs::create_dir_all(&spec.state_dir)?;
         let config = spec.state_dir.join(file::CONFIG);
         let log = spec.state_dir.join(file::LOG);

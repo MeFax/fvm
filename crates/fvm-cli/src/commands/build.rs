@@ -72,6 +72,7 @@ pub(crate) async fn build(args: BuildArgs, json: bool) -> Result<ExitCode, CliEr
             fvm_core::network::NetworkMode::None => api::NetworkMode::None,
             fvm_core::network::NetworkMode::Open => api::NetworkMode::Open,
             fvm_core::network::NetworkMode::Nat => api::NetworkMode::Nat,
+            fvm_core::network::NetworkMode::Bridge => api::NetworkMode::Bridge,
         }
         .into(),
         ephemeral: true,

@@ -61,7 +61,9 @@ export interface RunOptions extends ExecOptions {
   cpus?: number;
   mem?: string;
   disk?: string;
-  net?: "nat" | "open" | "none";
+  net?: "nat" | "open" | "none" | "bridge";
+  /** With `net: "bridge"` (Linux): the bridge to join; implies it. */
+  bridge?: string;
   ports?: string[];
   volumes?: string[];
   labels?: Record<string, string>;
@@ -259,6 +261,7 @@ function runFlags(options: RunOptions): string[] {
     ["--mem", options.mem],
     ["--disk", options.disk],
     ["--net", options.net],
+    ["--bridge", options.bridge],
     ["--ttl", options.ttl],
     ["--idle-stop", options.idleStop],
     ["--restart", options.restart],

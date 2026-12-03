@@ -15,7 +15,7 @@ use fvm_core::agent::VSOCK_PORT;
 use fvm_core::driver::{
     AgentEndpoint, DiskFormat, Driver, DriverError, LaunchSpec, Machine, MachineExit,
 };
-use fvm_core::network::NetworkAttachment;
+use fvm_core::network::{NetworkAttachment, format_mac};
 use fvm_core::share::Share;
 use tokio::process::{Child, Command};
 
@@ -212,6 +212,9 @@ impl Driver for CloudHypervisor {
             .stderr(Stdio::from(vmm_log))
             .kill_on_drop(true);
         die_with_parent(&mut command);
+        if let Some(NetworkAttachment::TapFd { fd, .. }) = &spec.network {
+            inherit(&mut command, *fd);
+        }
         let child = command.spawn().map_err(|source| DriverError::Spawn {
             program: self.binary.clone(),
             source,
@@ -253,6 +256,25 @@ fn die_with_parent(command: &mut Command) {
 #[cfg(not(target_os = "linux"))]
 fn die_with_parent(_command: &mut Command) {}
 
+/// Lets the VMM inherit descriptor `fd` (a TAP device) under the same
+/// number.
+#[cfg(target_os = "linux")]
+fn inherit(command: &mut Command, fd: i32) {
+    // SAFETY: fcntl(2) is async-signal-safe and touches no memory.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn inherit(_command: &mut Command, _fd: i32) {}
+
 /// Builds the `cloud-hypervisor` command line for a spec.
 fn arguments(spec: &LaunchSpec) -> Result<Vec<OsString>, DriverError> {
     if spec.cpus == 0 {
@@ -286,7 +308,8 @@ fn arguments(spec: &LaunchSpec) -> Result<Vec<OsString>, DriverError> {
     push("--cpus", format!("boot={}", spec.cpus).into());
     // vhost-user backends (passt, virtiofsd) work directly on guest
     // memory, so it must be shared.
-    let shared = if spec.network.is_some() || !spec.shares.is_empty() {
+    let vhost_user_net = matches!(spec.network, Some(NetworkAttachment::VhostUser { .. }));
+    let shared = if vhost_user_net || !spec.shares.is_empty() {
         ",shared=on"
     } else {
         ""
@@ -301,6 +324,12 @@ fn arguments(spec: &LaunchSpec) -> Result<Vec<OsString>, DriverError> {
             let mut value = OsString::from("vhost_user=true,vhost_mode=client,");
             value.push(key_path("socket", socket));
             push("--net", value);
+        }
+        Some(NetworkAttachment::TapFd { fd, mac }) => {
+            push(
+                "--net",
+                format!("fd=[{fd}],mac={}", format_mac(*mac)).into(),
+            );
         }
         Some(other) => {
             return Err(DriverError::InvalidSpec(format!(
@@ -461,6 +490,21 @@ mod tests {
         assert_eq!(
             value_of(&args, "--net"),
             Some("vhost_user=true,vhost_mode=client,socket=/run/vm/net.sock")
+        );
+    }
+
+    #[test]
+    fn tap_devices_are_passed_by_descriptor() {
+        let mut spec = spec();
+        spec.network = Some(NetworkAttachment::TapFd {
+            fd: 7,
+            mac: [2, 0xb2, 0xb1, 0x0b, 0xbb, 0xc9],
+        });
+        let args = arguments(&spec).expect("valid spec");
+        assert_eq!(value_of(&args, "--memory"), Some("size=1024M"));
+        assert_eq!(
+            value_of(&args, "--net"),
+            Some("fd=[7],mac=02:b2:b1:0b:bb:c9")
         );
     }
 

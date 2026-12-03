@@ -160,6 +160,9 @@ enum NetworkMode {
   NETWORK_MODE_NAT = 1;
   NETWORK_MODE_OPEN = 2;
   NETWORK_MODE_NONE = 3;
+  // A TAP device on a bridge of the host (Linux): the guest is one more
+  // machine on that network and takes its address from its DHCP server.
+  NETWORK_MODE_BRIDGE = 4;
 }
 
 enum Protocol {
@@ -201,6 +204,9 @@ message VmSpec {
   repeated PortForward tunnels = 14;
   // Folders of this machine mounted in the guest.
   repeated Share shares = 15;
+  // With NETWORK_MODE_BRIDGE: the bridge; empty for any bridge that has a
+  // TAP device for this user.
+  string bridge = 16;
 }
 
 message Share {

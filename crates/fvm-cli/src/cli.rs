@@ -204,6 +204,11 @@ pub(crate) struct ResourceArgs {
     #[arg(long, value_enum, default_value_t = NetArg::Nat)]
     pub(crate) net: NetArg,
 
+    /// With `--net bridge`, the bridge to join (implies it); default: any
+    /// bridge that has a TAP device of yours (`sudo fvm net bridge`).
+    #[arg(long, value_name = "BRIDGE")]
+    pub(crate) bridge: Option<String>,
+
     /// Forward a host port into the VM. Repeatable.
     #[arg(short = 'p', long = "publish", value_name = "HOST:GUEST[/udp]")]
     pub(crate) publish: Vec<PortForward>,
@@ -380,6 +385,24 @@ pub(crate) struct PortArgs {
 pub(crate) enum NetCommand {
     /// Record a running VM's traffic to a pcap file until Ctrl-C.
     Capture(CaptureArgs),
+    /// Give a user TAP devices on a bridge for `--net bridge` (Linux; run
+    /// with sudo): `sudo fvm net bridge br0`.
+    Bridge(BridgeArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BridgeArgs {
+    /// The bridge, e.g. `br0` or libvirt's `virbr0`.
+    pub(crate) bridge: String,
+    /// How many VMs can be on it at once.
+    #[arg(long, default_value_t = 4)]
+    pub(crate) taps: usize,
+    /// Whose VMs; default: the user who ran sudo.
+    #[arg(long)]
+    pub(crate) user: Option<String>,
+    /// Delete that user's TAP devices on the bridge instead.
+    #[arg(long)]
+    pub(crate) remove: bool,
 }
 
 #[derive(Debug, Args)]
@@ -679,6 +702,9 @@ pub(crate) enum NetArg {
     Open,
     /// No network interface at all.
     None,
+    /// One more machine on a bridge of this host (Linux), addressed by that
+    /// network's DHCP server.
+    Bridge,
 }
 
 impl From<NetArg> for NetworkMode {
@@ -687,6 +713,7 @@ impl From<NetArg> for NetworkMode {
             NetArg::Nat => Self::Nat,
             NetArg::Open => Self::Open,
             NetArg::None => Self::None,
+            NetArg::Bridge => Self::Bridge,
         }
     }
 }

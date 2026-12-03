@@ -204,6 +204,9 @@ message HelloResponse {
   uint64 uptime_ms = 4;
   // Feature names the agent supports, e.g. "exec.tty".
   repeated string capabilities = 5;
+  // The guest's IPv4 address, when its network interface has one; how the
+  // host learns an address the guest took from DHCP.
+  string ipv4 = 6;
 }
 
 message ExecRequest {

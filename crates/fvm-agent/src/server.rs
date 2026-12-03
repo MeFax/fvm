@@ -117,6 +117,9 @@ impl Agent for AgentService {
                 .into_owned(),
             uptime_ms: uptime_ms(),
             capabilities: capabilities.into_iter().map(str::to_owned).collect(),
+            ipv4: crate::net::current_address()
+                .map(|address| address.to_string())
+                .unwrap_or_default(),
         }))
     }
 

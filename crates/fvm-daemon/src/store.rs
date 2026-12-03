@@ -104,6 +104,7 @@ mod tests {
                 restart: Restart::No,
                 tunnels: Vec::new(),
                 shares: Vec::new(),
+                bridge: None,
             },
             state: State::Stopped,
             created_unix: 1,

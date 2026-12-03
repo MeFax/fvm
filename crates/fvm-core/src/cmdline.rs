@@ -21,7 +21,8 @@ pub mod key {
     pub const HOSTNAME: &str = "hostname";
     /// Block device (ext4) holding the writable layer, e.g. `/dev/vdb`.
     pub const RW: &str = "rw";
-    /// IPv4 address and prefix of the guest's network interface, e.g. `10.0.2.15/24`.
+    /// IPv4 address and prefix of the guest's network interface, e.g.
+    /// `10.0.2.15/24`, or `dhcp` to ask the network it is bridged to.
     pub const IP: &str = "ip";
     /// IPv4 default gateway.
     pub const GATEWAY: &str = "gateway";

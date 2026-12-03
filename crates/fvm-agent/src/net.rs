@@ -1,12 +1,20 @@
 //! Guest network configuration from the boot settings.
 //!
-//! Plain ioctls, no netlink library and no DHCP client: the host already
-//! knows the addressing, so the interface is up before the server starts.
+//! Plain ioctls, no netlink library. fvm usually knows the addressing, so
+//! the interface is up before the server starts; a bridged guest asks the
+//! network's DHCP server instead (see `dhcp`).
 
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::time::{Duration, Instant};
+
+use crate::dhcp;
+
+/// How long boot waits for a DHCP lease before going on without one; the
+/// agent keeps asking in the background.
+const DHCP_AT_BOOT: Duration = Duration::from_secs(8);
 
 /// IPv4 settings for the guest's network interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,10 +51,158 @@ pub(crate) fn configure(config: Option<&Ipv4Config>) {
         announce(config.address, gateway);
     }
     if let Some(dns) = config.dns
-        && let Err(err) = write_resolv_conf(dns)
+        && let Err(err) = write_resolv_conf(&[dns])
     {
         eprintln!("fvm-agent: cannot write /etc/resolv.conf: {err}");
     }
+}
+
+/// Brings up loopback and the first interface, and takes its address from
+/// the network's DHCP server: waits for a lease up to `DHCP_AT_BOOT`, then
+/// keeps it renewed (or keeps asking) in the background.
+pub(crate) fn configure_dhcp(hostname: Option<&str>) {
+    let socket = match ControlSocket::open() {
+        Ok(socket) => socket,
+        Err(err) => {
+            eprintln!("fvm-agent: cannot configure the network: {err}");
+            return;
+        }
+    };
+    if let Err(err) = socket.set_up("lo") {
+        eprintln!("fvm-agent: cannot bring up lo: {err}");
+    }
+    let Some(interface) = first_interface() else {
+        eprintln!("fvm-agent: bridged, but no network interface found");
+        return;
+    };
+    if let Err(err) = socket.set_up(&interface) {
+        eprintln!("fvm-agent: cannot bring up {interface}: {err}");
+        return;
+    }
+    // Replies come from a server the routing table knows nothing of yet.
+    let _ = fs::write(
+        format!("/proc/sys/net/ipv4/conf/{interface}/rp_filter"),
+        "0",
+    );
+    let Some(mac) = mac_address(&interface) else {
+        eprintln!("fvm-agent: {interface} has no MAC address");
+        return;
+    };
+    let mut client = match dhcp::Client::new(&interface, mac, hostname) {
+        Ok(client) => client,
+        Err(err) => {
+            eprintln!("fvm-agent: cannot start DHCP on {interface}: {err}");
+            return;
+        }
+    };
+    let lease = match client.acquire(DHCP_AT_BOOT) {
+        Ok(lease) => {
+            apply(&socket, &interface, &lease);
+            Some(lease)
+        }
+        Err(err) => {
+            eprintln!("fvm-agent: no address for {interface} yet: {err}; still asking");
+            None
+        }
+    };
+    let spawned = std::thread::Builder::new()
+        .name("dhcp".to_owned())
+        .spawn(move || keep_leased(&mut client, &socket, &interface, lease));
+    if let Err(err) = spawned {
+        eprintln!("fvm-agent: cannot keep the DHCP lease: {err}");
+    }
+}
+
+/// Renews the lease when it is due, and takes a new one if it ends.
+fn keep_leased(
+    client: &mut dhcp::Client,
+    socket: &ControlSocket,
+    interface: &str,
+    mut lease: Option<dhcp::Lease>,
+) {
+    loop {
+        let Some(current) = lease.take() else {
+            match client.acquire(Duration::from_secs(30)) {
+                Ok(fresh) => {
+                    apply(socket, interface, &fresh);
+                    lease = Some(fresh);
+                }
+                Err(_) => std::thread::sleep(Duration::from_secs(10)),
+            }
+            continue;
+        };
+        let granted = Instant::now();
+        std::thread::sleep(current.renew);
+        let expires = granted + current.duration;
+        while Instant::now() < expires {
+            match client.renew(&current, Duration::from_secs(10)) {
+                Ok(Some(renewed)) => {
+                    if (renewed.address, renewed.prefix, renewed.router)
+                        != (current.address, current.prefix, current.router)
+                    {
+                        apply(socket, interface, &renewed);
+                    }
+                    lease = Some(renewed);
+                    break;
+                }
+                // Refused: start over.
+                Ok(None) => break,
+                Err(_) => {
+                    let left = expires.saturating_duration_since(Instant::now());
+                    std::thread::sleep(
+                        (left / 2).clamp(Duration::from_secs(1), Duration::from_secs(60)),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn apply(socket: &ControlSocket, interface: &str, lease: &dhcp::Lease) {
+    let config = Ipv4Config {
+        address: lease.address,
+        prefix: lease.prefix,
+        gateway: lease.router,
+        dns: None,
+    };
+    if let Err(err) = socket.configure(interface, &config) {
+        eprintln!("fvm-agent: cannot configure {interface}: {err}");
+    }
+    // Lets the gateway, often the host itself, learn the new address
+    // before anything is sent to it.
+    if let Some(router) = lease.router {
+        announce(lease.address, router);
+    }
+    if !lease.dns.is_empty()
+        && let Err(err) = write_resolv_conf(&lease.dns)
+    {
+        eprintln!("fvm-agent: cannot write /etc/resolv.conf: {err}");
+    }
+}
+
+fn mac_address(interface: &str) -> Option<[u8; 6]> {
+    let text = fs::read_to_string(format!("/sys/class/net/{interface}/address")).ok()?;
+    let bytes: Vec<u8> = text
+        .trim()
+        .split(':')
+        .map(|part| u8::from_str_radix(part, 16).ok())
+        .collect::<Option<_>>()?;
+    bytes.try_into().ok()
+}
+
+/// The IPv4 address of the first interface, if it has one.
+pub(crate) fn current_address() -> Option<Ipv4Addr> {
+    let interface = first_interface()?;
+    let socket = ControlSocket::open().ok()?;
+    let mut request = interface_request(&interface).ok()?;
+    socket
+        .ioctl(libc::SIOCGIFADDR as _, &mut request, "read address")
+        .ok()?;
+    // SAFETY: SIOCGIFADDR filled `ifru_addr` with an AF_INET address.
+    let address = unsafe { request.ifr_ifru.ifru_addr };
+    // SAFETY: both types are 16 bytes of plain data.
+    let inet = unsafe { std::mem::transmute::<libc::sockaddr, libc::sockaddr_in>(address) };
+    Some(Ipv4Addr::from(inet.sin_addr.s_addr.to_ne_bytes()))
 }
 
 /// Makes the guest's MAC address known to the host side.
@@ -86,13 +242,17 @@ fn first_interface() -> Option<String> {
 
 /// Images often ship `/etc/resolv.conf` as a symlink into a resolver's
 /// runtime directory, which does not exist here; replace it with a file.
-fn write_resolv_conf(dns: Ipv4Addr) -> io::Result<()> {
+fn write_resolv_conf(servers: &[Ipv4Addr]) -> io::Result<()> {
     match fs::remove_file("/etc/resolv.conf") {
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err),
     }
-    fs::write("/etc/resolv.conf", format!("nameserver {dns}\n"))
+    let text: String = servers
+        .iter()
+        .map(|server| format!("nameserver {server}\n"))
+        .collect();
+    fs::write("/etc/resolv.conf", text)
 }
 
 fn netmask(prefix: u8) -> Ipv4Addr {

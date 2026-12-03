@@ -78,7 +78,11 @@ fn prepare() -> io::Result<()> {
     {
         eprintln!("fvm-agent: cannot create {}: {err}", crate::tap::INTERFACE);
     }
-    crate::net::configure(params.network.as_ref());
+    if params.dhcp {
+        crate::net::configure_dhcp(params.hostname.as_deref());
+    } else {
+        crate::net::configure(params.network.as_ref());
+    }
     // `Diff` should not report the agent's own housekeeping.
     crate::files::remember_own_files(&["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"]);
     Ok(())

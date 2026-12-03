@@ -39,6 +39,9 @@ pub(crate) struct Spec {
     /// Shared folders, in mount order.
     #[serde(default)]
     pub(crate) shares: Vec<ShareRecord>,
+    /// The bridge of a `bridge` VM; `None` for any bridge with a TAP device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) bridge: Option<String>,
 }
 
 /// A shared folder as recorded.
@@ -75,6 +78,7 @@ pub(crate) enum Network {
     Nat,
     Open,
     None,
+    Bridge,
 }
 
 impl From<Network> for NetworkMode {
@@ -83,6 +87,7 @@ impl From<Network> for NetworkMode {
             Network::Nat => Self::Nat,
             Network::Open => Self::Open,
             Network::None => Self::None,
+            Network::Bridge => Self::Bridge,
         }
     }
 }
@@ -156,8 +161,24 @@ impl Spec {
             Ok(api::NetworkMode::Nat | api::NetworkMode::Unspecified) => Network::Nat,
             Ok(api::NetworkMode::Open) => Network::Open,
             Ok(api::NetworkMode::None) => Network::None,
+            Ok(api::NetworkMode::Bridge) => Network::Bridge,
             Err(_) => return Err(invalid("unknown network mode")),
         };
+        if network == Network::Bridge && cfg!(not(target_os = "linux")) {
+            return Err(invalid(
+                "bridge mode needs a Linux host for now; use open, or publish ports",
+            ));
+        }
+        let bridge = (!spec.bridge.is_empty()).then(|| spec.bridge.clone());
+        if bridge.is_some() && network != Network::Bridge {
+            return Err(invalid("a bridge is only for --net bridge"));
+        }
+        if bridge
+            .as_deref()
+            .is_some_and(|name| !fvm_core::network::valid_interface_name(name))
+        {
+            return Err(invalid("not a bridge name"));
+        }
         let ports: Vec<String> = spec
             .ports
             .iter()
@@ -180,6 +201,18 @@ impl Spec {
             .collect::<Result<_, DaemonError>>()?;
         if network == Network::None && (!ports.is_empty() || !spec.capture_path.is_empty()) {
             return Err(invalid("port forwards and captures need a network"));
+        }
+        if network == Network::Bridge && !ports.is_empty() {
+            return Err(invalid(
+                "a bridged VM has its own address on your network: reach its ports there, \
+                 or forward one with `fvm port`",
+            ));
+        }
+        if network == Network::Bridge && !spec.capture_path.is_empty() {
+            return Err(invalid(
+                "--capture records nat and open VMs; record a running bridged VM with \
+                 `fvm net capture`, or on its bridge",
+            ));
         }
         let capture = (!spec.capture_path.is_empty()).then(|| PathBuf::from(&spec.capture_path));
         if capture.as_ref().is_some_and(|path| !path.is_absolute()) {
@@ -242,6 +275,7 @@ impl Spec {
             restart,
             tunnels: Vec::new(),
             shares,
+            bridge,
         })
     }
 
@@ -286,6 +320,7 @@ impl Spec {
                 Network::Nat => api::NetworkMode::Nat,
                 Network::Open => api::NetworkMode::Open,
                 Network::None => api::NetworkMode::None,
+                Network::Bridge => api::NetworkMode::Bridge,
             }
             .into(),
             ports,
@@ -323,6 +358,7 @@ impl Spec {
                     read_only: share.read_only,
                 })
                 .collect(),
+            bridge: self.bridge.clone().unwrap_or_default(),
         }
     }
 }
@@ -442,6 +478,28 @@ mod tests {
         )
         .expect("valid");
         assert_eq!(round.restart, Restart::OnFailure);
+    }
+
+    #[test]
+    fn bridged_vms_take_no_published_ports() {
+        let mut bridged = api_spec();
+        bridged.ports.clear();
+        bridged.network = api::NetworkMode::Bridge.into();
+        bridged.bridge = "br0".to_owned();
+        if cfg!(target_os = "linux") {
+            let spec = Spec::from_api(bridged.clone()).expect("valid");
+            assert_eq!(spec.bridge.as_deref(), Some("br0"));
+            assert_eq!(Spec::from_api(spec.to_api()).expect("round trip"), spec);
+            bridged.ports.push(api::PortForward {
+                protocol: api::Protocol::Tcp.into(),
+                host_port: 8080,
+                guest_port: 80,
+            });
+        }
+        assert!(Spec::from_api(bridged).is_err());
+        let mut stray = api_spec();
+        stray.bridge = "br0".to_owned();
+        assert!(Spec::from_api(stray).is_err());
     }
 
     #[test]

@@ -137,7 +137,7 @@ impl FrameFilter {
     /// Whether `frame`, sent by the guest, may go on.
     pub(crate) fn permits(&self, frame: &[u8]) -> bool {
         match self.mode {
-            NetworkMode::Open => true,
+            NetworkMode::Open | NetworkMode::Bridge => true,
             NetworkMode::None => false,
             NetworkMode::Nat => self.permits_nat(frame),
         }

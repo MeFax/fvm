@@ -13,7 +13,7 @@ use fvm_core::resources::ByteSize;
 use fvm_core::share::Share;
 use fvm_core::vm::VmId;
 use fvm_proto::agent::v1::agent_client::AgentClient;
-use fvm_proto::agent::v1::{HelloRequest, MountRequest, mount_request};
+use fvm_proto::agent::v1::{HelloRequest, HelloResponse, MountRequest, mount_request};
 use fvm_transport::TransportError;
 use tokio::time::Instant;
 
@@ -245,9 +245,12 @@ pub(crate) async fn boot(
     let mut network = start_network(env, record, &runtime_dir).await?;
     let attachment = match &network {
         Some((network, addressing)) => {
-            addressing
-                .write_to(&mut cmdline)
-                .map_err(|err| DaemonError::InvalidSpec(err.to_string()))?;
+            match addressing {
+                Some(addressing) => addressing.write_to(&mut cmdline),
+                // The network it is bridged to hands out the address.
+                None => cmdline.set(key::IP, "dhcp").map(|_| ()),
+            }
+            .map_err(|err| DaemonError::InvalidSpec(err.to_string()))?;
             let attachment = network.attachment().cloned();
             if attachment.is_none() {
                 // No network device: the agent bridges one over vsock.
@@ -279,7 +282,7 @@ pub(crate) async fn boot(
         .await
         .map_err(|err| DaemonError::Boot(err.to_string()))?;
     let endpoint = machine.agent_endpoint().clone();
-    wait_for_agent(machine.as_mut(), &endpoint).await?;
+    let hello = wait_for_agent(machine.as_mut(), &endpoint).await?;
     if let Some((network, _)) = network.as_mut() {
         network
             .attach_guest(&endpoint)
@@ -292,9 +295,11 @@ pub(crate) async fn boot(
     Ok(Booted {
         machine,
         shares,
-        address: network
-            .as_ref()
-            .map(|(_, addressing)| addressing.address.to_string()),
+        address: match &network {
+            Some((_, Some(addressing))) => Some(addressing.address.to_string()),
+            Some((_, None)) => (!hello.ipv4.is_empty()).then_some(hello.ipv4),
+            None => None,
+        },
         network: network.map(|(network, _)| network),
         endpoint,
         boot_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -308,15 +313,26 @@ const NO_BACKEND: &str =
 #[cfg(windows)]
 const NO_BACKEND: &str = "gvproxy is missing; run `fvm setup` or use --net none";
 
+/// The VM's network, and the addressing fvm gives it; `None` addressing
+/// when the network it joins hands one out (`bridge`).
+type Started = Option<(NetworkHandle, Option<GuestAddressing>)>;
+
 #[cfg(any(target_os = "linux", windows))]
 async fn start_network(
     env: &BootEnv,
     record: &VmRecord,
     runtime_dir: &Path,
-) -> Result<Option<(NetworkHandle, GuestAddressing)>, DaemonError> {
+) -> Result<Started, DaemonError> {
     let mode = NetworkMode::from(record.spec.network);
     if mode == NetworkMode::None {
         return Ok(None);
+    }
+    #[cfg(target_os = "linux")]
+    if mode == NetworkMode::Bridge {
+        let mac = fvm_core::network::mac_for(&record.id);
+        let network = fvm_net::bridge::claim(record.spec.bridge.as_deref(), mac)
+            .map_err(|err| DaemonError::Boot(format!("network: {err}")))?;
+        return Ok(Some((fvm_net::Network::Bridge(network), None)));
     }
     let backend = env
         .net
@@ -333,7 +349,7 @@ async fn start_network(
     backend
         .start(&spec)
         .await
-        .map(|network| Some((network, addressing)))
+        .map(|network| Some((network, Some(addressing))))
         .map_err(|err| DaemonError::Boot(format!("network: {err}")))
 }
 
@@ -342,7 +358,7 @@ async fn start_network(
     _env: &BootEnv,
     record: &VmRecord,
     _runtime_dir: &Path,
-) -> Result<Option<(NetworkHandle, GuestAddressing)>, DaemonError> {
+) -> Result<Started, DaemonError> {
     match NetworkMode::from(record.spec.network) {
         NetworkMode::None => Ok(None),
         _ => Err(DaemonError::Unsupported("guest networking")),
@@ -353,7 +369,7 @@ async fn start_network(
 async fn wait_for_agent(
     machine: &mut dyn Machine,
     endpoint: &AgentEndpoint,
-) -> Result<(), DaemonError> {
+) -> Result<HelloResponse, DaemonError> {
     let logs = [machine.vmm_log(), machine.console_log()].map(|path| path.map(Path::to_path_buf));
     let deadline = Instant::now() + AGENT_TIMEOUT;
     let greeting = async {
@@ -379,7 +395,7 @@ async fn wait_for_agent(
                     hello.protocol_version
                 )));
             }
-            Ok(())
+            Ok(hello)
         }
         exited = machine.wait() => {
             let code = exited.ok().and_then(|exit| exit.code);

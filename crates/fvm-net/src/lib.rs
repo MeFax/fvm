@@ -22,6 +22,8 @@ mod frames;
 mod policy;
 mod taps;
 
+#[cfg(target_os = "linux")]
+pub mod bridge;
 #[cfg(unix)]
 mod egress;
 #[cfg(windows)]
@@ -39,7 +41,52 @@ pub use crate::taps::{Frame, Taps};
 #[cfg(windows)]
 pub use crate::gvproxy::{GvProxy as Backend, GvProxyNetwork as Network};
 #[cfg(unix)]
-pub use crate::passt::{Passt as Backend, PasstNetwork as Network, probe_egress_filter};
+pub use crate::passt::{Passt as Backend, PasstNetwork, probe_egress_filter};
+
+/// A VM's running network.
+#[cfg(unix)]
+#[derive(Debug)]
+pub enum Network {
+    /// passt, for `nat` and `open`.
+    Passt(PasstNetwork),
+    /// A TAP device on a bridge, for `bridge`.
+    #[cfg(target_os = "linux")]
+    Bridge(bridge::BridgeNetwork),
+}
+
+#[cfg(unix)]
+impl Network {
+    /// What the VMM attaches the guest's network device to.
+    pub fn attachment(&self) -> Option<&fvm_core::network::NetworkAttachment> {
+        match self {
+            Self::Passt(network) => network.attachment(),
+            #[cfg(target_os = "linux")]
+            Self::Bridge(network) => network.attachment(),
+        }
+    }
+
+    /// Live copies of the guest's frames, where the host relays them; both
+    /// backends here carry frames without fvm in the path.
+    pub fn taps(&self) -> Option<Taps> {
+        match self {
+            Self::Passt(network) => network.taps(),
+            #[cfg(target_os = "linux")]
+            Self::Bridge(_) => None,
+        }
+    }
+
+    /// Finishes the connection once the guest's agent answers.
+    pub async fn attach_guest(
+        &mut self,
+        agent: &fvm_core::driver::AgentEndpoint,
+    ) -> Result<(), NetworkError> {
+        match self {
+            Self::Passt(network) => network.attach_guest(agent).await,
+            #[cfg(target_os = "linux")]
+            Self::Bridge(network) => network.attach_guest(agent).await,
+        }
+    }
+}
 
 /// The network a VM should get.
 #[derive(Debug, Clone)]
@@ -82,6 +129,9 @@ pub enum NetworkError {
     /// be set up.
     #[error("cannot filter the guest's traffic")]
     Egress(#[source] std::io::Error),
+    /// No TAP device could be had for `bridge` mode.
+    #[error("{0}")]
+    Bridge(String),
     /// Any other I/O failure.
     #[error(transparent)]
     Io(#[from] std::io::Error),

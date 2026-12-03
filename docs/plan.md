@@ -511,7 +511,7 @@ fvm/
 
 ### Faz 2: Windows + pentest
 - [x] HCS sürücüsü (ADR 0009, 0011), `fvmd` Windows servisi, gvproxy over hvsock. Kalan: imzalı binary
-- [ ] `bridge` ağ modu (Linux)
+- [x] `bridge` ağ modu (Linux): `sudo fvm net bridge BR` kullanıcıya kalıcı TAP aygıtları açar, VM'ler bunları root'suz alır; adres ağın DHCP'sinden (ajanda küçük bir DHCP istemcisi)
 - [x] snapshot / restore / fork (kimlik hijyeniyle), `fvm net capture`
 
 ### Faz 3: Hız ve konfor
