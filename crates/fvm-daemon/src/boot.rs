@@ -105,10 +105,80 @@ impl BootEnv {
     }
 }
 
+/// Serves a running VM's shared folders where the daemon does it itself
+/// (Windows: a 9P server per connection on a Hyper-V socket). Stops when
+/// dropped.
+#[derive(Debug, Default)]
+pub(crate) struct ShareServer {
+    #[cfg(windows)]
+    listener: Option<Arc<fvm_windows::socket::Listener>>,
+}
+
+impl Drop for ShareServer {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(listener) = &self.listener {
+            listener.stop();
+        }
+    }
+}
+
+/// Starts serving `shares` to the guest of the VM at `endpoint`.
+#[cfg(windows)]
+fn serve_shares(
+    endpoint: &AgentEndpoint,
+    shares: &[ShareRecord],
+) -> Result<ShareServer, DaemonError> {
+    if shares.is_empty() {
+        return Ok(ShareServer::default());
+    }
+    let AgentEndpoint::HvSocket { vm_id, .. } = endpoint else {
+        return Err(DaemonError::Boot("shares need a Hyper-V VM".into()));
+    };
+    let listener = fvm_windows::socket::Listener::vsock(vm_id, fvm_core::share::PLAN9_PORT)
+        .map_err(|err| DaemonError::Boot(format!("cannot serve shared folders: {err}")))?;
+    let listener = Arc::new(listener);
+    let exports: Vec<fvm_9p::Export> = shares
+        .iter()
+        .enumerate()
+        .map(|(index, share)| fvm_9p::Export {
+            name: Share::tag(index),
+            root: share.host.clone(),
+            read_only: share.read_only,
+        })
+        .collect();
+    let accepting = Arc::clone(&listener);
+    std::thread::spawn(move || {
+        // Each mount is one connection; `stop` ends the loop.
+        while let Ok(connection) = accepting.accept() {
+            let exports = exports.clone();
+            std::thread::spawn(move || {
+                if let Err(err) = fvm_9p::serve(&connection, &exports) {
+                    tracing::debug!(%err, "a share connection ended");
+                }
+            });
+        }
+    });
+    Ok(ShareServer {
+        listener: Some(listener),
+    })
+}
+
+/// Linux shares are virtiofsd processes the driver runs.
+#[cfg(not(windows))]
+fn serve_shares(
+    _endpoint: &AgentEndpoint,
+    _shares: &[ShareRecord],
+) -> Result<ShareServer, DaemonError> {
+    Ok(ShareServer::default())
+}
+
 /// A VM that booted and answered.
 #[derive(Debug)]
 pub(crate) struct Booted {
     pub(crate) machine: Box<dyn Machine>,
+    /// Keeps the shared folders served while the VM runs.
+    pub(crate) shares: ShareServer,
     pub(crate) network: Option<NetworkHandle>,
     pub(crate) endpoint: AgentEndpoint,
     pub(crate) boot_ms: u64,
@@ -200,10 +270,12 @@ pub(crate) async fn boot(
             .await
             .map_err(|err| DaemonError::Boot(format!("network: {err}")))?;
     }
+    let shares = serve_shares(&endpoint, &record.spec.shares)?;
     mount_shares(&endpoint, &record.spec.shares).await?;
 
     Ok(Booted {
         machine,
+        shares,
         address: network
             .as_ref()
             .map(|(_, addressing)| addressing.address.to_string()),

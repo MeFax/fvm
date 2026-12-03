@@ -13,8 +13,8 @@ use rustix::mount::{MountFlags, mount};
 
 /// The guest side of a vsock connection to the host.
 const VMADDR_CID_HOST: u32 = 2;
-/// Bytes per Plan 9 message; what Hyper-V's server and hcsshim use.
-const PLAN9_MSIZE: u32 = 65_536;
+/// Bytes per Plan 9 message; fvm's 9P server takes up to 1 MiB.
+const PLAN9_MSIZE: u32 = 262_144;
 
 /// Mounts the share `request` describes.
 pub(crate) fn mount_share(request: &MountRequest) -> io::Result<()> {

@@ -787,6 +787,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fvm-9p"
+version = "0.0.1"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fvm-agent"
 version = "0.0.1"
 dependencies = [
@@ -865,6 +872,7 @@ name = "fvm-daemon"
 version = "0.0.1"
 dependencies = [
  "futures",
+ "fvm-9p",
  "fvm-core",
  "fvm-driver-chv",
  "fvm-driver-hcs",

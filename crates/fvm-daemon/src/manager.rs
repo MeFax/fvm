@@ -19,7 +19,7 @@ use fvm_proto::daemon::v1 as api;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, timeout};
 
-use crate::boot::{self, BootEnv, NetworkHandle, RW_DISK};
+use crate::boot::{self, BootEnv, NetworkHandle, RW_DISK, ShareServer};
 use crate::error::DaemonError;
 use crate::record::{Live, Restart, Spec, State, VmRecord};
 use crate::store::{self, Store};
@@ -91,6 +91,8 @@ struct RunHandle {
     stopped: watch::Receiver<bool>,
     /// Forwards through the agent; closed when the VM stops.
     tunnels: Tunnels,
+    /// Shared folders the daemon serves itself; stopped with the VM.
+    _shares: ShareServer,
 }
 
 impl Manager {
@@ -217,6 +219,7 @@ impl Manager {
             kill: Some(kill_tx),
             stopped: stopped_rx,
             tunnels,
+            _shares: booted.shares,
         });
         state.record.state = State::Running;
         state.record.started_unix = now_unix();

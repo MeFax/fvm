@@ -23,6 +23,7 @@ tonic.workspace = true
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+fvm-9p.workspace = true
 fvm-driver-hcs.workspace = true
 fvm-windows.workspace = true
 

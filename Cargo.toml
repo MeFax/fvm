@@ -23,6 +23,7 @@ fvm-term = { path = "crates/fvm-term" }
 fvm-disk = { path = "crates/fvm-disk" }
 fvm-windows = { path = "crates/fvm-windows" }
 fvm-driver-hcs = { path = "crates/fvm-driver-hcs" }
+fvm-9p = { path = "crates/fvm-9p" }
 
 # Async and RPC
 tokio = "1.54"

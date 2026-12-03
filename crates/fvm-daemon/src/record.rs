@@ -192,9 +192,6 @@ impl Spec {
                 "a VM removed when it stops cannot be restarted; drop --rm or --restart",
             ));
         }
-        if cfg!(windows) && !spec.shares.is_empty() {
-            return Err(invalid("sharing folders does not work on Windows yet"));
-        }
         if spec.shares.len() > MAX_SHARES {
             return Err(invalid(&format!(
                 "a VM shares at most {MAX_SHARES} folders"

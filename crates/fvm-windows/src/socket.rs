@@ -4,13 +4,14 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::Once;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use windows_sys::Win32::Networking::WinSock::{
     AF_HYPERV, AF_UNIX, INVALID_SOCKET, SD_BOTH, SD_SEND, SOCK_STREAM, SOCKADDR, SOCKADDR_UN,
-    SOCKET, SOCKET_ERROR, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA,
-    WSAGetLastError, WSASocketW, WSAStartup, closesocket, connect, recv, send, setsockopt,
-    shutdown,
+    SOCKET, SOCKET_ERROR, SOMAXCONN, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA,
+    WSAGetLastError, WSASocketW, WSAStartup, accept, bind, closesocket, connect, listen, recv,
+    send, setsockopt, shutdown,
 };
 use windows_sys::Win32::System::Hypervisor::{
     HV_PROTOCOL_RAW, HVSOCKET_CONNECT_TIMEOUT, SOCKADDR_HV,
@@ -150,6 +151,73 @@ impl Drop for Socket {
     fn drop(&mut self) {
         // SAFETY: owned socket, closed once.
         unsafe { closesocket(self.0) };
+    }
+}
+
+/// A Hyper-V socket on which the Linux guest of one VM connects to the
+/// host's vsock `port`. [`Listener::stop`] wakes a thread blocked in
+/// [`Listener::accept`].
+#[derive(Debug)]
+pub struct Listener(AtomicUsize);
+
+impl Listener {
+    /// Listens for the guest of the VM with runtime id `vm_id` connecting to
+    /// vsock `port` on the host. The VM's bind security descriptor decides
+    /// who may do this.
+    pub fn vsock(vm_id: &str, port: u32) -> io::Result<Self> {
+        let vm = parse_guid(vm_id)?;
+        let socket = Socket::new(AF_HYPERV, HV_PROTOCOL_RAW as i32)?;
+        let address = SOCKADDR_HV {
+            Family: AF_HYPERV,
+            Reserved: 0,
+            VmId: vm,
+            ServiceId: vsock_service(port),
+        };
+        // SAFETY: a SOCKADDR_HV of the stated size; plain listen call.
+        unsafe {
+            if bind(
+                socket.0,
+                (&raw const address).cast(),
+                size_of::<SOCKADDR_HV>() as i32,
+            ) == SOCKET_ERROR
+                || listen(socket.0, SOMAXCONN as i32) == SOCKET_ERROR
+            {
+                return Err(wsa_error());
+            }
+        }
+        let raw = socket.0;
+        std::mem::forget(socket);
+        Ok(Self(AtomicUsize::new(raw)))
+    }
+
+    /// Waits for the next connection.
+    pub fn accept(&self) -> io::Result<Socket> {
+        let listening = self.0.load(Ordering::SeqCst);
+        if listening == INVALID_SOCKET {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "stopped"));
+        }
+        // SAFETY: a listening socket we own; no peer address wanted.
+        let socket = unsafe { accept(listening, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if socket == INVALID_SOCKET {
+            return Err(wsa_error());
+        }
+        Ok(Socket(socket))
+    }
+
+    /// Stops listening; a pending `accept` fails.
+    pub fn stop(&self) {
+        let listening = self.0.swap(INVALID_SOCKET, Ordering::SeqCst);
+        if listening != INVALID_SOCKET {
+            // SAFETY: the socket was ours and is closed once: the swap
+            // above hands it to exactly one caller.
+            unsafe { closesocket(listening) };
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
