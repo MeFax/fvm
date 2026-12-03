@@ -116,5 +116,7 @@ has the Hyper-V drivers).
   and every stop took 5 s because HCS reports a powered-off VM as running
   until its exit event. With the exit event, `fvm run alpine -- true` takes
   1.2 s in all, shutdown 60 ms.
-- Not yet: an interactive session (`fvm shell`) in a real Windows
-  terminal.
+- `fvm shell` in a Windows terminal: bash's prompt, Ctrl+C, and apt's
+  redrawn progress lines behave as on Linux.
+- Throughput through gvproxy and the relay, from a server on the host's
+  loopback: 320 MB/s; downloads from the internet run at the host's speed.
