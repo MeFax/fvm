@@ -40,6 +40,21 @@ service Agent {
   // root without a password through sudo or doas when the image has them.
   // Repeating it only refreshes the sudo or doas rule.
   rpc EnsureAccount(EnsureAccountRequest) returns (EnsureAccountResponse);
+
+  // How busy the guest is, so the host can stop idle VMs.
+  rpc Activity(ActivityRequest) returns (ActivityResponse);
+}
+
+message ActivityRequest {}
+
+message ActivityResponse {
+  // Exec sessions running now.
+  uint32 sessions = 1;
+  // Milliseconds since the last session ended, or since boot when there was
+  // none; 0 while sessions run.
+  uint64 idle_ms = 2;
+  // One-minute load average, as /proc/loadavg reports it.
+  double load1 = 3;
 }
 
 message EnsureAccountRequest {

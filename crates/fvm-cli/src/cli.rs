@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use fvm_core::duration::HumanDuration;
 use fvm_core::network::{NetworkMode, PortForward};
 use fvm_core::resources::ByteSize;
 use fvm_core::vm::VmName;
@@ -115,6 +116,21 @@ pub(crate) struct RunArgs {
     /// With --detach: remove the VM when it stops.
     #[arg(long, requires = "detach")]
     pub(crate) rm: bool,
+
+    /// Remove the VM, with its disk, this long after it is created, e.g.
+    /// 30m or 2h.
+    #[arg(long, value_name = "DURATION")]
+    pub(crate) ttl: Option<HumanDuration>,
+
+    /// Stop the VM after this long with no sessions and an idle CPU;
+    /// `fvm shell` and `fvm exec` start it again.
+    #[arg(long, value_name = "DURATION", requires = "detach")]
+    pub(crate) idle_stop: Option<HumanDuration>,
+
+    /// Start the VM again when it stops on its own: on-failure after an
+    /// error, always whatever the reason (and when the daemon starts).
+    #[arg(long, value_enum, default_value_t = RestartArg::No, requires = "detach")]
+    pub(crate) restart: RestartArg,
 
     #[command(flatten)]
     pub(crate) resources: ResourceArgs,
@@ -356,6 +372,17 @@ pub(crate) struct BrokerArgs {
     /// Append the log to this file instead of standard error.
     #[arg(long)]
     pub(crate) log: Option<std::path::PathBuf>,
+}
+
+/// `--restart` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RestartArg {
+    /// Never.
+    No,
+    /// When it stops with an error.
+    OnFailure,
+    /// Whenever it stops on its own, and when the daemon starts.
+    Always,
 }
 
 /// `--net` values.

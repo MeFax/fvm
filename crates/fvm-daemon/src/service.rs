@@ -54,7 +54,7 @@ impl Daemon for DaemonService {
     async fn stop_vm(&self, request: Request<StopVmRequest>) -> Result<Response<Vm>, Status> {
         let request = request.into_inner();
         Ok(Response::new(
-            self.manager.stop(&request.vm, request.force).await?,
+            self.manager.stop(&request.vm, request.force, true).await?,
         ))
     }
 

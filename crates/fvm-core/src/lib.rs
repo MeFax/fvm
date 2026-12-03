@@ -8,6 +8,7 @@ pub mod agent;
 pub mod brand;
 pub mod cmdline;
 pub mod driver;
+pub mod duration;
 pub mod host;
 pub mod network;
 pub mod paths;

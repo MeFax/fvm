@@ -6,21 +6,22 @@
 //! supervisor needs that lock to record the exit.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fvm_core::driver::{AgentEndpoint, DriverError, Machine, MachineExit};
 use fvm_core::paths::Paths;
 use fvm_core::vm::{VmId, VmName};
-use fvm_proto::agent::v1::ShutdownRequest;
 use fvm_proto::agent::v1::agent_client::AgentClient;
+use fvm_proto::agent::v1::{ActivityRequest, ShutdownRequest};
 use fvm_proto::daemon::v1 as api;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, timeout};
 
 use crate::boot::{self, BootEnv, NetworkHandle, RW_DISK};
 use crate::error::DaemonError;
-use crate::record::{Live, Spec, State, VmRecord};
+use crate::record::{Live, Restart, Spec, State, VmRecord};
 use crate::store::{self, Store};
 
 /// How long a guest may take to power off before it is killed.
@@ -29,6 +30,18 @@ const POWER_OFF_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Shortest unique id prefix accepted as a reference.
 const MIN_PREFIX: usize = 3;
+/// How often the daemon looks for expired VMs.
+const HOUSEKEEPING: Duration = Duration::from_secs(5);
+/// How often running VMs with an idle stop are asked how busy they are.
+const IDLE_CHECK: Duration = Duration::from_secs(30);
+/// A guest whose one-minute load stays below this counts as idle.
+const IDLE_LOAD: f64 = 0.2;
+/// How long the agent may take to report its activity.
+const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(3);
+/// Longest wait between restarts of a VM that keeps stopping.
+const MAX_RESTART_DELAY: Duration = Duration::from_secs(60);
+/// A VM that ran this long before stopping restarts without delay.
+const STABLE_RUN: Duration = Duration::from_secs(60);
 
 /// Owns every VM of the user.
 #[derive(Debug)]
@@ -49,6 +62,18 @@ struct Index {
 struct Slot {
     id: String,
     state: tokio::sync::Mutex<SlotState>,
+    /// Restarts in a row without a stable run, for the back-off.
+    restarts: AtomicU32,
+}
+
+impl Slot {
+    fn new(record: VmRecord) -> Arc<Self> {
+        Arc::new(Self {
+            id: record.id.clone(),
+            state: tokio::sync::Mutex::new(SlotState { record, run: None }),
+            restarts: AtomicU32::new(0),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -84,10 +109,7 @@ impl Manager {
                 store.save(&record)?;
             }
             index.names.insert(record.name.clone(), record.id.clone());
-            let slot = Arc::new(Slot {
-                id: record.id.clone(),
-                state: tokio::sync::Mutex::new(SlotState { record, run: None }),
-            });
+            let slot = Slot::new(record);
             index.by_id.insert(slot.id.clone(), slot);
         }
         tracing::info!(vms = index.by_id.len(), "VM records loaded");
@@ -127,6 +149,7 @@ impl Manager {
             started_unix: 0,
             boot_ms: 0,
             error: String::new(),
+            stopped_on_purpose: false,
         };
         let created = self.persist_new(&record).await;
         if let Err(err) = created {
@@ -135,10 +158,7 @@ impl Manager {
             return Err(err);
         }
         let api = self.describe(&record, &Live::default());
-        let slot = Arc::new(Slot {
-            id: record.id.clone(),
-            state: tokio::sync::Mutex::new(SlotState { record, run: None }),
-        });
+        let slot = Slot::new(record);
         self.lock_index().by_id.insert(slot.id.clone(), slot);
         tracing::info!(vm = %name, %id, "created");
         Ok(api)
@@ -162,6 +182,7 @@ impl Manager {
         }
         state.record.state = State::Starting;
         state.record.error.clear();
+        state.record.stopped_on_purpose = false;
         self.store.save(&state.record)?;
 
         let booted = match boot::boot(&self.env, &self.paths, &state.record).await {
@@ -212,10 +233,20 @@ impl Manager {
     }
 
     /// Stops a VM: asks the guest to power off, kills it if it does not.
-    pub(crate) async fn stop(&self, reference: &str, force: bool) -> Result<api::Vm, DaemonError> {
+    /// `on_purpose` keeps restart policies from bringing it back.
+    pub(crate) async fn stop(
+        &self,
+        reference: &str,
+        force: bool,
+        on_purpose: bool,
+    ) -> Result<api::Vm, DaemonError> {
         let slot = self.resolve(reference)?;
         let (agent, kill, mut stopped) = {
             let mut state = slot.state.lock().await;
+            if on_purpose && !state.record.stopped_on_purpose {
+                state.record.stopped_on_purpose = true;
+                self.store.save(&state.record)?;
+            }
             let Some(run) = state.run.as_mut() else {
                 // Already down: stopping is idempotent.
                 return Ok(self.describe(&state.record, &Live::default()));
@@ -255,7 +286,7 @@ impl Manager {
             if !force {
                 return Err(wrong_state(&slot.state.lock().await.record));
             }
-            self.stop(&slot.id, false).await?;
+            self.stop(&slot.id, false, true).await?;
         }
         let state = slot.state.lock().await;
         if state.record.state.is_active() {
@@ -316,8 +347,9 @@ impl Manager {
                 running.push(slot.id.clone());
             }
         }
+        // Not on purpose: VMs that restart always come back with the daemon.
         let stops = running.iter().map(|id| async move {
-            if let Err(err) = self.stop(id, false).await {
+            if let Err(err) = self.stop(id, false, false).await {
                 tracing::warn!(vm = %id, %err, "stop failed");
             }
         });
@@ -334,13 +366,15 @@ impl Manager {
         count
     }
 
-    /// Records that a VM's hypervisor exited.
-    async fn on_exit(&self, id: &str, exit: Result<MachineExit, DriverError>) {
+    /// Records that a VM's hypervisor exited, and restarts it if its policy
+    /// says so.
+    async fn on_exit(self: &Arc<Self>, id: &str, exit: Result<MachineExit, DriverError>) {
         let Ok(slot) = self.resolve(id) else { return };
         let mut state = slot.state.lock().await;
         state.run = None;
         let clean = matches!(exit, Ok(MachineExit { code: Some(0) }));
-        if state.record.state == State::Stopping || clean {
+        let asked_to_stop = state.record.state == State::Stopping;
+        if asked_to_stop || clean {
             state.record.state = State::Stopped;
         } else {
             state.record.state = State::Failed;
@@ -355,8 +389,117 @@ impl Manager {
         tracing::info!(vm = %state.record.name, state = ?state.record.state, "stopped");
         if state.record.spec.ephemeral {
             self.forget(&state.record);
-        } else if let Err(err) = self.store.save(&state.record) {
+            return;
+        }
+        if let Err(err) = self.store.save(&state.record) {
             tracing::warn!(vm = %state.record.name, %err, "cannot save the VM record");
+        }
+        let restart = !asked_to_stop
+            && match state.record.spec.restart {
+                Restart::No => false,
+                Restart::OnFailure => state.record.state == State::Failed,
+                Restart::Always => true,
+            };
+        if restart {
+            let ran = now_unix().saturating_sub(state.record.started_unix);
+            if u64::try_from(ran).unwrap_or(0) >= STABLE_RUN.as_secs() {
+                slot.restarts.store(0, Ordering::SeqCst);
+            }
+            drop(state);
+            self.schedule_restart(&slot);
+        }
+    }
+
+    /// Starts a VM again after a back-off that grows while it keeps
+    /// stopping: 1 s, 2 s, 4 s ... up to a minute.
+    fn schedule_restart(self: &Arc<Self>, slot: &Arc<Slot>) {
+        let attempt = slot.restarts.fetch_add(1, Ordering::SeqCst);
+        let delay = Duration::from_secs(1u64 << attempt.min(6)).min(MAX_RESTART_DELAY);
+        let manager = Arc::clone(self);
+        let slot = Arc::clone(slot);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            {
+                let state = slot.state.lock().await;
+                // Removed, started by someone else, or stopped on purpose
+                // in the meantime.
+                if !state.record.state.can_start() || state.record.stopped_on_purpose {
+                    return;
+                }
+                tracing::info!(vm = %state.record.name, ?delay, "restarting");
+            }
+            if manager.resolve(&slot.id).is_err() {
+                return;
+            }
+            if let Err(err) = manager.start(&slot.id).await {
+                tracing::warn!(vm = %slot.id, %err, "restart failed");
+                manager.schedule_restart(&slot);
+            }
+        });
+    }
+
+    /// Starts the VMs that restart always, unless they were stopped on
+    /// purpose; called when the daemon starts.
+    pub(crate) async fn start_always(self: &Arc<Self>) {
+        for slot in self.slots() {
+            let wanted = {
+                let state = slot.state.lock().await;
+                state.record.spec.restart == Restart::Always
+                    && !state.record.stopped_on_purpose
+                    && state.record.state.can_start()
+            };
+            if wanted && let Err(err) = self.start(&slot.id).await {
+                tracing::warn!(vm = %slot.id, %err, "cannot start a VM that restarts always");
+                self.schedule_restart(&slot);
+            }
+        }
+    }
+
+    /// Removes expired VMs and stops idle ones, until the daemon exits.
+    pub(crate) async fn housekeep(self: Arc<Self>) {
+        let mut ticker = tokio::time::interval(HOUSEKEEPING);
+        let checks_per_idle_check = (IDLE_CHECK.as_secs() / HOUSEKEEPING.as_secs()).max(1);
+        let mut tick: u64 = 0;
+        loop {
+            ticker.tick().await;
+            tick += 1;
+            let check_idle = tick.is_multiple_of(checks_per_idle_check);
+            let now = now_unix();
+            for slot in self.slots() {
+                let (expired, idle_check, agent, name) = {
+                    let state = slot.state.lock().await;
+                    let record = &state.record;
+                    let expired = record.expires_unix().is_some_and(|at| now >= at);
+                    let idle_after = record.spec.idle_stop_seconds;
+                    let running_for =
+                        u64::try_from(now.saturating_sub(record.started_unix)).unwrap_or(0);
+                    let idle_check = check_idle
+                        && idle_after > 0
+                        && record.state == State::Running
+                        && running_for >= idle_after;
+                    (
+                        expired,
+                        idle_check.then_some(idle_after),
+                        state.run.as_ref().and_then(|run| run.live.agent.clone()),
+                        record.name.clone(),
+                    )
+                };
+                if expired {
+                    tracing::info!(vm = %name, "time to live is over; removing");
+                    if let Err(err) = self.remove(&slot.id, true).await {
+                        tracing::warn!(vm = %name, %err, "cannot remove an expired VM");
+                    }
+                    continue;
+                }
+                if let (Some(idle_after), Some(agent)) = (idle_check, agent)
+                    && is_idle(&agent, Duration::from_secs(idle_after)).await
+                {
+                    tracing::info!(vm = %name, "idle; stopping");
+                    if let Err(err) = self.stop(&slot.id, false, true).await {
+                        tracing::warn!(vm = %name, %err, "cannot stop an idle VM");
+                    }
+                }
+            }
         }
     }
 
@@ -460,6 +603,30 @@ async fn request_shutdown(endpoint: &AgentEndpoint) {
         .is_none()
     {
         tracing::debug!("the agent did not accept the shutdown request");
+    }
+}
+
+/// Whether the guest had no session for `idle_for` and its CPU is idle.
+/// An agent that does not answer, or predates the call, is not idle.
+async fn is_idle(endpoint: &AgentEndpoint, idle_for: Duration) -> bool {
+    let deadline = Instant::now() + ACTIVITY_TIMEOUT;
+    let query = async {
+        let channel = fvm_transport::host::connect(endpoint, deadline)
+            .await
+            .ok()?;
+        AgentClient::new(channel)
+            .activity(ActivityRequest {})
+            .await
+            .ok()
+            .map(tonic::Response::into_inner)
+    };
+    match timeout(ACTIVITY_TIMEOUT, query).await.ok().flatten() {
+        Some(activity) => {
+            activity.sessions == 0
+                && Duration::from_millis(activity.idle_ms) >= idle_for
+                && activity.load1 < IDLE_LOAD
+        }
+        None => false,
     }
 }
 

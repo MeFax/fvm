@@ -310,6 +310,8 @@ fn spawn_status(spec: &ProcessSpec, err: &io::Error) -> Status {
 
 /// Drives one exec to completion.
 async fn supervise(process: Process, requests: Streaming<ExecRequest>, events: Events) {
+    // Counts as activity until this function returns, however it does.
+    let _session = crate::activity::Session::begin();
     let Process { pid, child, io } = process;
     if events
         .send(Ok(event(Event::Started(Started { pid }))))

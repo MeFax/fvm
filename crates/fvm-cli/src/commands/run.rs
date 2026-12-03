@@ -5,13 +5,14 @@ use std::fmt;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use fvm_core::duration::HumanDuration;
 use fvm_core::network::{NetworkMode, Protocol};
 use fvm_core::resources::ByteSize;
 use fvm_proto::daemon::v1 as api;
 use fvm_proto::daemon::v1::{CreateVmRequest, StopVmRequest, VmRef};
 use tokio::time::Instant;
 
-use crate::cli::{ResourceArgs, RunArgs};
+use crate::cli::{ResourceArgs, RestartArg, RunArgs};
 use crate::client::{self, Daemon};
 use crate::commands::exec::exec_options;
 use crate::commands::{connect, parse_labels};
@@ -130,6 +131,14 @@ fn vm_spec(args: &RunArgs, ephemeral: bool) -> Result<api::VmSpec, CliError> {
     spec.image.clone_from(&args.image);
     spec.ephemeral = ephemeral;
     spec.disk_bytes = disk.bytes();
+    spec.ttl_seconds = args.ttl.map_or(0, HumanDuration::as_secs);
+    spec.idle_stop_seconds = args.idle_stop.map_or(0, HumanDuration::as_secs);
+    spec.restart = match args.restart {
+        RestartArg::No => api::RestartPolicy::Unspecified,
+        RestartArg::OnFailure => api::RestartPolicy::OnFailure,
+        RestartArg::Always => api::RestartPolicy::Always,
+    }
+    .into();
     Ok(spec)
 }
 

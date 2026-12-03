@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use fvm_core::duration::HumanDuration;
 use fvm_proto::daemon::v1 as api;
 use serde::Serialize;
 
@@ -28,6 +29,14 @@ pub(crate) struct VmView {
     pub(crate) boot_ms: Option<u64>,
     pub(crate) error: Option<String>,
     pub(crate) console_log: String,
+    /// Time to live, e.g. `30m`.
+    pub(crate) ttl: Option<String>,
+    /// When the time to live ends.
+    pub(crate) expires_unix: Option<i64>,
+    /// Idle time after which the VM stops, e.g. `1h`.
+    pub(crate) idle_stop: Option<String>,
+    /// `no`, `on-failure` or `always`.
+    pub(crate) restart: &'static str,
 }
 
 impl From<&api::Vm> for VmView {
@@ -78,6 +87,16 @@ impl From<&api::Vm> for VmView {
             boot_ms: (vm.boot_ms > 0).then_some(vm.boot_ms),
             error: non_empty(&vm.error),
             console_log: vm.console_log.clone(),
+            ttl: (spec.ttl_seconds > 0)
+                .then(|| HumanDuration::from_secs(spec.ttl_seconds).to_string()),
+            expires_unix: (vm.expires_unix > 0).then_some(vm.expires_unix),
+            idle_stop: (spec.idle_stop_seconds > 0)
+                .then(|| HumanDuration::from_secs(spec.idle_stop_seconds).to_string()),
+            restart: match api::RestartPolicy::try_from(spec.restart) {
+                Ok(api::RestartPolicy::OnFailure) => "on-failure",
+                Ok(api::RestartPolicy::Always) => "always",
+                _ => "no",
+            },
         }
     }
 }

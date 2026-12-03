@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::process::ExitCode;
 
 use fvm_core::paths::Paths;
-use fvm_proto::daemon::v1::VmRef;
+use fvm_proto::daemon::v1::{self as api, VmRef};
 
 use crate::cli::{ExecArgs, ExecOptionsArgs, ShellArgs};
 use crate::client;
@@ -39,11 +39,24 @@ async fn run_in(vm: &str, options: ExecOptions) -> Result<ExitCode, CliError> {
 
 async fn agent_of(vm: &str) -> Result<client::Agent, CliError> {
     let mut daemon = connect().await?;
-    let vm = daemon
+    let mut vm = daemon
         .get_vm(VmRef { vm: vm.to_owned() })
         .await
         .map_err(CliError::daemon("find the VM"))?
         .into_inner();
+    // A VM that stops when idle comes back when used.
+    let idle_stopped = vm.state == i32::from(api::VmState::Stopped)
+        && vm
+            .spec
+            .as_ref()
+            .is_some_and(|spec| spec.idle_stop_seconds > 0);
+    if idle_stopped {
+        vm = daemon
+            .start_vm(VmRef { vm: vm.id.clone() })
+            .await
+            .map_err(CliError::daemon("start the VM"))?
+            .into_inner();
+    }
     client::agent(&vm).await
 }
 

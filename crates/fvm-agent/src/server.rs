@@ -8,9 +8,9 @@ use fvm_core::agent::{PROTOCOL_VERSION, VSOCK_PORT, capability};
 use fvm_core::brand;
 use fvm_proto::agent::v1::agent_server::{Agent, AgentServer};
 use fvm_proto::agent::v1::{
-    Chunk, CopyInRequest, CopyInResponse, CopyOutRequest, DiffEntry, DiffRequest,
-    EnsureAccountRequest, EnsureAccountResponse, ExecRequest, HelloRequest, HelloResponse,
-    ShutdownRequest, ShutdownResponse, copy_in_request,
+    ActivityRequest, ActivityResponse, Chunk, CopyInRequest, CopyInResponse, CopyOutRequest,
+    DiffEntry, DiffRequest, EnsureAccountRequest, EnsureAccountResponse, ExecRequest, HelloRequest,
+    HelloResponse, ShutdownRequest, ShutdownResponse, copy_in_request,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -47,6 +47,7 @@ pub(crate) fn run() -> ExitCode {
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    crate::activity::init();
     crate::tap::spawn_bridge();
     let incoming = fvm_transport::guest::listen(VSOCK_PORT)?;
     tracing::info!(
@@ -96,6 +97,7 @@ impl Agent for AgentService {
             capability::EXEC_USER,
             capability::FILES_COPY,
             capability::ACCOUNT_ENSURE,
+            capability::ACTIVITY,
         ];
         if Path::new("/run/fvm/rw/upper").is_dir() {
             capabilities.push(capability::ROOT_OVERLAY);
@@ -196,6 +198,18 @@ impl Agent for AgentService {
         let entries = unpacked?;
         pumped?;
         Ok(Response::new(CopyInResponse { entries }))
+    }
+
+    async fn activity(
+        &self,
+        _request: Request<ActivityRequest>,
+    ) -> Result<Response<ActivityResponse>, Status> {
+        let (sessions, idle_ms, load1) = crate::activity::snapshot();
+        Ok(Response::new(ActivityResponse {
+            sessions,
+            idle_ms,
+            load1,
+        }))
     }
 
     async fn ensure_account(

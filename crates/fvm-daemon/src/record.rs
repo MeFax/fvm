@@ -24,6 +24,24 @@ pub(crate) struct Spec {
     /// Size of the persistent writable disk; 0 keeps writes in memory.
     pub(crate) disk_bytes: u64,
     pub(crate) labels: BTreeMap<String, String>,
+    /// Removed this long after creation; 0 for never.
+    #[serde(default)]
+    pub(crate) ttl_seconds: u64,
+    /// Stopped after idling this long; 0 for never.
+    #[serde(default)]
+    pub(crate) idle_stop_seconds: u64,
+    #[serde(default)]
+    pub(crate) restart: Restart,
+}
+
+/// When the daemon boots a VM again by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Restart {
+    #[default]
+    No,
+    OnFailure,
+    Always,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +97,20 @@ pub(crate) struct VmRecord {
     pub(crate) started_unix: i64,
     pub(crate) boot_ms: u64,
     pub(crate) error: String,
+    /// Stopped on purpose (through the API, or for idling): a restart
+    /// policy does not bring it back.
+    #[serde(default)]
+    pub(crate) stopped_on_purpose: bool,
+}
+
+impl VmRecord {
+    /// When a VM with a time to live goes away.
+    pub(crate) fn expires_unix(&self) -> Option<i64> {
+        (self.spec.ttl_seconds > 0).then(|| {
+            self.created_unix
+                .saturating_add(i64::try_from(self.spec.ttl_seconds).unwrap_or(i64::MAX))
+        })
+    }
 }
 
 impl Spec {
@@ -124,6 +156,17 @@ impl Spec {
         if capture.as_ref().is_some_and(|path| !path.is_absolute()) {
             return Err(invalid("the capture path must be absolute"));
         }
+        let restart = match api::RestartPolicy::try_from(spec.restart) {
+            Ok(api::RestartPolicy::Unspecified) => Restart::No,
+            Ok(api::RestartPolicy::OnFailure) => Restart::OnFailure,
+            Ok(api::RestartPolicy::Always) => Restart::Always,
+            Err(_) => return Err(invalid("unknown restart policy")),
+        };
+        if spec.ephemeral && restart != Restart::No {
+            return Err(invalid(
+                "a VM removed when it stops cannot be restarted; drop --rm or --restart",
+            ));
+        }
         Ok(Self {
             image: spec.image,
             cpus: spec.cpus,
@@ -134,6 +177,9 @@ impl Spec {
             ephemeral: spec.ephemeral,
             disk_bytes: spec.disk_bytes,
             labels: spec.labels.into_iter().collect(),
+            ttl_seconds: spec.ttl_seconds,
+            idle_stop_seconds: spec.idle_stop_seconds,
+            restart,
         })
     }
 
@@ -178,6 +224,14 @@ impl Spec {
             ephemeral: self.ephemeral,
             disk_bytes: self.disk_bytes,
             labels: self.labels.clone().into_iter().collect(),
+            ttl_seconds: self.ttl_seconds,
+            idle_stop_seconds: self.idle_stop_seconds,
+            restart: match self.restart {
+                Restart::No => api::RestartPolicy::Unspecified,
+                Restart::OnFailure => api::RestartPolicy::OnFailure,
+                Restart::Always => api::RestartPolicy::Always,
+            }
+            .into(),
         }
     }
 }
@@ -226,6 +280,7 @@ impl VmRecord {
             boot_ms: self.boot_ms,
             error: self.error.clone(),
             console_log: console_log.display().to_string(),
+            expires_unix: self.expires_unix().unwrap_or(0),
         }
     }
 }
@@ -271,6 +326,31 @@ mod tests {
         let mut relative_capture = api_spec();
         relative_capture.capture_path = "out.pcap".into();
         assert!(Spec::from_api(relative_capture).is_err());
+
+        let mut restarting_ephemeral = api_spec();
+        restarting_ephemeral.ephemeral = true;
+        restarting_ephemeral.restart = api::RestartPolicy::Always.into();
+        assert!(Spec::from_api(restarting_ephemeral).is_err());
+    }
+
+    #[test]
+    fn older_records_read_with_default_policies() {
+        let json = r#"{"image":"alpine","cpus":1,"memory_bytes":1,"network":"nat",
+            "ports":[],"capture":null,"ephemeral":false,"disk_bytes":0,"labels":{}}"#;
+        let spec: Spec = serde_json::from_str(json).expect("old record");
+        assert_eq!(
+            (spec.ttl_seconds, spec.idle_stop_seconds, spec.restart),
+            (0, 0, Restart::No)
+        );
+        let round = Spec::from_api(
+            Spec {
+                restart: Restart::OnFailure,
+                ..spec
+            }
+            .to_api(),
+        )
+        .expect("valid");
+        assert_eq!(round.restart, Restart::OnFailure);
     }
 
     #[test]

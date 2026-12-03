@@ -86,6 +86,22 @@ message VmSpec {
   // Size of the persistent writable disk; 0 keeps writes in memory only.
   uint64 disk_bytes = 9;
   map<string, string> labels = 10;
+  // Removed, with its disk, this long after it was created; 0 for never.
+  uint64 ttl_seconds = 11;
+  // Stopped after this long without sessions and with an idle CPU; 0 for
+  // never. `fvm shell` and `fvm exec` start it again.
+  uint64 idle_stop_seconds = 12;
+  RestartPolicy restart = 13;
+}
+
+enum RestartPolicy {
+  // Never restarted.
+  RESTART_POLICY_UNSPECIFIED = 0;
+  // Restarted when it stops on its own with an error.
+  RESTART_POLICY_ON_FAILURE = 1;
+  // Restarted whenever it stops on its own, and started with the daemon,
+  // unless stopped with `StopVm`.
+  RESTART_POLICY_ALWAYS = 2;
 }
 
 enum VmState {
@@ -118,6 +134,8 @@ message Vm {
   // Why the VM failed, when it did.
   string error = 11;
   string console_log = 12;
+  // When a VM with a time to live goes away; 0 without one.
+  int64 expires_unix = 14;
 }
 
 message CreateVmRequest {

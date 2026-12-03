@@ -23,6 +23,8 @@ pub mod capability {
     pub const EXEC_USER: &str = "exec.user";
     /// `EnsureAccount` creates personal accounts.
     pub const ACCOUNT_ENSURE: &str = "account.ensure";
+    /// `Activity` reports sessions and load.
+    pub const ACTIVITY: &str = "activity";
 }
 
 /// vsock port where the agent takes the host's network frames when the VM

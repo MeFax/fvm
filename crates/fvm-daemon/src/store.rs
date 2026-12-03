@@ -80,7 +80,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::record::{Network, Spec, State};
+    use crate::record::{Network, Restart, Spec, State};
 
     #[test]
     fn saves_loads_and_removes() {
@@ -99,12 +99,16 @@ mod tests {
                 ephemeral: false,
                 disk_bytes: 0,
                 labels: BTreeMap::new(),
+                ttl_seconds: 0,
+                idle_stop_seconds: 0,
+                restart: Restart::No,
             },
             state: State::Stopped,
             created_unix: 1,
             started_unix: 0,
             boot_ms: 0,
             error: String::new(),
+            stopped_on_purpose: false,
         };
         store.save(&record).expect("save");
         let loaded = store.load_all();
