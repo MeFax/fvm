@@ -144,7 +144,7 @@ fvm doctor | fvm self update | fvm ssh-config
 - Windows (Faz 2): Windows servisi; named pipe ACL'i; her VM'in sahibi çağıranın SID'i.
 - `fvmd` çökerse VM'ler ölmez: Cloud Hypervisor süreçleri ayrıdır; `fvmd` yeniden başlayınca durum
   dizininden tekrar bağlanır. (HCS'de `ShouldTerminateOnLastHandleClosed=false` ve kimlikle yeniden açma.)
-- CLI, eklentiler, SDK'lar ve ileride GUI aynı gRPC API'yi kullanır. Tek sözleşme: `proto/`.
+- CLI ve ileride GUI aynı gRPC API'yi kullanır. Tek sözleşme: `proto/`. Eklentiler ve Python/TypeScript SDK'ları ise CLI'ı `--json` ile çalıştırır: daemon API'si sürümler arasında değişebilir, CLI'ın JSON çıktısı sabit bir arayüzdür.
 
 ---
 
@@ -510,18 +510,18 @@ fvm/
 - [x] Kendi çekirdek derlememiz (`fvm-images`, 6.18.66). fvm-images sürümleri private olduğu için `fvm setup` henüz Cloud Hypervisor'ın çekirdeğini indiriyor
 
 ### Faz 2: Windows + pentest
-- [ ] HCS sürücüsü (deneysel iskelet: ADR 0009, henüz VM açmadı), `fvmd` Windows servisi, gvproxy over hvsock, imzalı binary
+- [x] HCS sürücüsü (ADR 0009, 0011), `fvmd` Windows servisi, gvproxy over hvsock. Kalan: imzalı binary
 - [ ] `bridge` ağ modu (Linux)
-- [ ] snapshot / restore / fork (kimlik hijyeniyle), `fvm net capture`
+- [x] snapshot / restore / fork (kimlik hijyeniyle), `fvm net capture`
 
 ### Faz 3: Hız ve konfor
 - [ ] Şablondan anında açılış (snapshot havuzu)
-- [ ] Paylaşılan klasörler, `--ttl`, `--idle-stop`, `--restart`
-- [ ] `fvm events`, kancalar, `fvm ssh-config`, `fvm attach`
+- [x] Paylaşılan klasörler, `--ttl`, `--idle-stop`, `--restart`
+- [x] `fvm events`, kancalar, `fvm ssh-config`, `fvm attach`
 
 ### Faz 4: Ekosistem
 - [ ] `fvm build`, `fvm push`, `docker://` dönüşümü, topluluk kaynakları, `fvm search`
-- [ ] `fvm plugin install`, Python / TypeScript SDK
+- [x] `fvm plugin install`, Python / TypeScript SDK (`sdk/`)
 - [ ] Web sitesi yayında, imaj kataloğu
 
 ### Faz 5: İleri
