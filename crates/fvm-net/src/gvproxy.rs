@@ -111,7 +111,7 @@ impl GvProxy {
         Ok(GvProxyNetwork {
             child,
             pipes: Some((stdin, stdout)),
-            filter: FrameFilter::new(spec.mode, gateway, EgressPolicy::for_host()),
+            filter: FrameFilter::new(spec.mode, gateway, EgressPolicy::for_host(), &spec.forwards),
             log,
         })
     }
@@ -159,11 +159,19 @@ fn config_yaml(spec: &NetworkSpec) -> String {
         gateway = addressing.gateway,
         device = addressing.address,
     );
-    // `nat` guests never reach the host address (the frame filter drops
-    // it); `open` ones find the host's loopback there, as with passt.
-    yaml.push_str(&format!(
-        "  nat:\n    \"{HOST_ADDRESS}\": \"127.0.0.1\"\n  gatewayVirtualIPs:\n    - \"{HOST_ADDRESS}\"\n"
-    ));
+    // `open` guests find this machine's loopback at the gateway, as with
+    // passt (gvproxy's own DNS and API ports aside), and at the host
+    // address. `nat` gets no such mapping at all, on top of the frame filter
+    // dropping both.
+    if spec.mode == NetworkMode::Open {
+        yaml.push_str(&format!(
+            "  nat:\n    \"{gateway}\": \"127.0.0.1\"\n    \"{HOST_ADDRESS}\": \"127.0.0.1\"\n",
+            gateway = addressing.gateway,
+        ));
+    } else {
+        yaml.push_str("  nat: {}\n");
+    }
+    yaml.push_str(&format!("  gatewayVirtualIPs:\n    - \"{HOST_ADDRESS}\"\n"));
     if spec.forwards.is_empty() {
         yaml.push_str("  forwards: {}\n");
     } else {
@@ -240,10 +248,12 @@ impl Drop for GvProxyNetwork {
 }
 
 /// Moves frames between the guest and gvproxy on two threads. Guest frames
-/// pass the filter; gvproxy's frames go to the guest unchanged.
+/// pass the filter; gvproxy's go to the guest unchanged, once the filter has
+/// seen them.
 fn relay(guest: Socket, to_proxy: ChildStdin, from_proxy: ChildStdout, filter: FrameFilter) {
     let guest = std::sync::Arc::new(guest);
     let outbound = std::sync::Arc::clone(&guest);
+    let inbound_filter = filter.clone();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(&*outbound);
         let mut writer = BufWriter::new(to_proxy);
@@ -268,8 +278,20 @@ fn relay(guest: Socket, to_proxy: ChildStdin, from_proxy: ChildStdout, filter: F
         outbound.shutdown();
     });
     std::thread::spawn(move || {
-        let mut from_proxy = from_proxy;
-        let _ = io::copy(&mut from_proxy, &mut &*guest);
+        let mut reader = BufReader::new(from_proxy);
+        let mut writer = BufWriter::new(&*guest);
+        let mut frame = vec![0u8; MAX_FRAME];
+        while let Ok(len) = read_frame(&mut reader, &mut frame) {
+            inbound_filter.observe(&frame[..len]);
+            let ok = writer
+                .write_all(&(len as u16).to_le_bytes())
+                .and_then(|()| writer.write_all(&frame[..len]))
+                .and_then(|()| writer.flush());
+            if ok.is_err() {
+                break;
+            }
+        }
+        drop(writer);
         guest.shutdown();
     });
 }
@@ -312,6 +334,18 @@ mod tests {
         assert!(yaml.contains("\"127.0.0.1:8080\": \"10.0.2.15:80\""));
         assert!(yaml.contains("\"udp:127.0.0.1:15353\": \"10.0.2.15:53\""));
         assert_eq!(spec().addressing.dns, spec().addressing.gateway);
+        // `nat` maps nothing to this machine.
+        assert!(yaml.contains("  nat: {}"), "{yaml}");
+    }
+
+    #[test]
+    fn open_maps_the_gateway_to_this_machine() {
+        let yaml = config_yaml(&NetworkSpec {
+            mode: NetworkMode::Open,
+            ..spec()
+        });
+        assert!(yaml.contains("    \"10.0.2.2\": \"127.0.0.1\""), "{yaml}");
+        assert!(yaml.contains("    \"10.0.2.254\": \"127.0.0.1\""), "{yaml}");
     }
 
     /// Talks to a real gvproxy with fvm's configuration: ARP for the gateway
