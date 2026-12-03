@@ -89,6 +89,10 @@ pub(crate) enum Command {
     Images(ImagesListArgs),
     /// Find images on Docker Hub (and in fvm's library): `fvm search nmap`.
     Search(SearchArgs),
+    /// Build an image from a Dockerfile, in a VM: `fvm build -t tools .`
+    Build(BuildArgs),
+    /// Upload an image to a registry: `fvm push tools ghcr.io/me/tools:1`.
+    Push(PushArgs),
     /// Pull an image from a registry: `alpine`, `debian:13`, `kali`,
     /// `kalilinux/kali-rolling`, `ghcr.io/owner/image:tag`.
     Pull(ImageArg),
@@ -418,6 +422,40 @@ pub(crate) struct LsArgs {
 pub(crate) struct ImageArg {
     /// Image reference.
     pub(crate) image: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BuildArgs {
+    /// Name for the image, e.g. `tools` or `ghcr.io/me/tools:1`.
+    #[arg(short, long)]
+    pub(crate) tag: String,
+    /// The Dockerfile; default: `Dockerfile` in the context.
+    #[arg(short, long)]
+    pub(crate) file: Option<PathBuf>,
+    /// Set a build argument (ARG): KEY=VALUE, or KEY to copy it from here.
+    /// Repeatable.
+    #[arg(long = "build-arg", value_name = "KEY[=VALUE]")]
+    pub(crate) build_args: Vec<String>,
+    /// CPUs of the build VM.
+    #[arg(long, default_value_t = 2)]
+    pub(crate) cpus: u32,
+    /// Memory of the build VM.
+    #[arg(long, default_value = "2G")]
+    pub(crate) mem: ByteSize,
+    /// Network of the build VM.
+    #[arg(long, value_enum, default_value_t = NetArg::Nat)]
+    pub(crate) net: NetArg,
+    /// The build context: the folder COPY reads from.
+    pub(crate) context: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PushArgs {
+    /// Local image name.
+    pub(crate) image: String,
+    /// Where to push it; default: the image's own name. Credentials come
+    /// from FVM_REGISTRY_USER and FVM_REGISTRY_PASSWORD, or `docker login`.
+    pub(crate) target: Option<String>,
 }
 
 #[derive(Debug, Args)]

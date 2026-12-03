@@ -33,6 +33,8 @@ pub mod capability {
     pub const FREEZE: &str = "freeze";
     /// `Capture` streams the guest's network frames.
     pub const CAPTURE: &str = "capture";
+    /// `ExportChanges` streams the root file system's changes as a layer.
+    pub const EXPORT: &str = "export";
 }
 
 /// vsock port where the agent takes the host's network frames when the VM

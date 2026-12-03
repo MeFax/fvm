@@ -14,6 +14,7 @@
 //! <name>.ext4            development images built by `cargo xtask image`
 //! ```
 
+mod build;
 pub mod ext4;
 pub mod flatten;
 pub mod library;
@@ -23,9 +24,11 @@ mod store;
 
 use thiserror::Error;
 
+pub use crate::build::{BaseImage, ConfigChanges, ImageDefaults};
 pub use crate::pull::PullEvent;
 pub use crate::search::{SearchResult, search};
 pub use crate::store::{ImageInfo, ImageStore};
+pub use oci_client::secrets::RegistryAuth;
 
 /// Image store failure.
 #[derive(Debug, Error)]

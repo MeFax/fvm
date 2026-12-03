@@ -16,6 +16,7 @@ const INDEX: &str = "index.json";
 const INDEX_LOCK: &str = ".index.lock";
 const DISKS: &str = "disks";
 const BLOBS: &str = "blobs/sha256";
+const MANIFESTS: &str = "manifests";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Index {
@@ -155,6 +156,62 @@ impl ImageStore {
 
     pub(crate) fn blobs_dir(&self) -> PathBuf {
         self.dir.join(BLOBS)
+    }
+
+    pub(crate) fn manifests_dir(&self) -> PathBuf {
+        self.dir.join(MANIFESTS)
+    }
+
+    /// Stores an image's manifest by its digest, and its config as a blob,
+    /// checked against the manifest.
+    pub(crate) fn keep_manifest(
+        &self,
+        digest_hex: &str,
+        manifest: &oci_client::manifest::OciImageManifest,
+        config: &[u8],
+    ) -> Result<(), ImageError> {
+        use sha2::{Digest, Sha256};
+        let actual = format!("sha256:{}", hex::encode(Sha256::digest(config)));
+        if actual != manifest.config.digest {
+            return Err(ImageError::Digest {
+                what: "image config".to_owned(),
+                expected: manifest.config.digest.clone(),
+                actual,
+            });
+        }
+        fs::create_dir_all(self.manifests_dir())?;
+        fs::create_dir_all(self.blobs_dir())?;
+        fs::write(
+            self.manifests_dir().join(format!("{digest_hex}.json")),
+            serde_json::to_vec(manifest)?,
+        )?;
+        fs::write(self.blobs_dir().join(&actual["sha256:".len()..]), config)?;
+        Ok(())
+    }
+
+    /// The index entry, manifest and config of a pulled or built image.
+    pub(crate) fn image_parts(
+        &self,
+        name: &str,
+    ) -> Option<(
+        String,
+        IndexEntry,
+        oci_client::manifest::OciImageManifest,
+        Vec<u8>,
+    )> {
+        let reference = Self::normalize(name)?;
+        let entry = self.read_index().images.get(&reference)?.clone();
+        let hex = entry.digest.strip_prefix("sha256:")?.to_owned();
+        let manifest: oci_client::manifest::OciImageManifest = serde_json::from_slice(
+            &fs::read(self.manifests_dir().join(format!("{hex}.json"))).ok()?,
+        )
+        .ok()?;
+        let config = fs::read(
+            self.blobs_dir()
+                .join(manifest.config.digest.strip_prefix("sha256:")?),
+        )
+        .ok()?;
+        Some((reference, entry, manifest, config))
     }
 
     /// Records a pulled image under its reference.

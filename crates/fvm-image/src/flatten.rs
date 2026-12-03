@@ -92,6 +92,7 @@ fn write(
 ) -> io::Result<Flattened> {
     let mut builder = Builder::new(out);
     builder.follow_symlinks(false);
+    builder.sparse(false);
     let mut emitted_dirs = HashSet::new();
     let mut hard_links = Vec::new();
     let mut entries = 0;
@@ -132,6 +133,12 @@ fn write(
                 continue;
             }
             append_xattrs(&mut builder, &xattrs(&mut entry)?)?;
+            if entry_type == EntryType::GNUSparse {
+                // Reading expands the holes; write a plain file of that
+                // size, or the header would describe other data.
+                header.set_entry_type(EntryType::Regular);
+                header.set_size(entry.size());
+            }
             if entry_type == EntryType::Symlink {
                 let target = entry
                     .link_name()?
@@ -361,6 +368,61 @@ mod tests {
             .expect("motd");
         assert!(etc < motd, "directories come before their children");
 
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// Layers written with GNU sparse entries (as tar does for files with
+    /// holes) flatten into plain files, and nothing after them is lost.
+    #[cfg(unix)]
+    #[test]
+    fn sparse_entries_become_plain_files() {
+        use std::os::unix::fs::FileExt;
+        let dir = std::env::temp_dir().join(format!("fvm-flatten-sparse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let holes = dir.join("holes");
+        let file = File::create(&holes).expect("file");
+        file.set_len(1 << 20).expect("sparse");
+        file.write_all_at(b"end", (1 << 20) - 3).expect("write");
+        let after = dir.join("after");
+        std::fs::write(&after, b"after").expect("after");
+
+        let layer = dir.join("layer.tar");
+        let mut builder = Builder::new(File::create(&layer).expect("layer"));
+        builder.sparse(true);
+        builder
+            .append_path_with_name(&holes, "holes")
+            .expect("holes");
+        builder
+            .append_path_with_name(&after, "after")
+            .expect("after");
+        builder
+            .into_inner()
+            .expect("finish")
+            .flush()
+            .expect("flush");
+
+        let mut out = Vec::new();
+        flatten(&[layer], &mut out).expect("flatten");
+        let mut archive = Archive::new(&out[..]);
+        let mut seen = Vec::new();
+        for entry in archive.entries().expect("entries") {
+            let mut entry = entry.expect("entry");
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).expect("read");
+            seen.push((
+                entry.path().expect("path").display().to_string(),
+                entry.header().entry_type(),
+                data.len(),
+            ));
+        }
+        assert!(
+            seen.contains(&("holes".into(), EntryType::Regular, 1 << 20)),
+            "{seen:?}"
+        );
+        assert!(
+            seen.contains(&("after".into(), EntryType::Regular, 5)),
+            "{seen:?}"
+        );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

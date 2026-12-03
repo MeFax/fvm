@@ -60,7 +60,14 @@ service Agent {
   // Streams every frame the guest's interface sends and receives, until
   // the host stops reading.
   rpc Capture(CaptureRequest) returns (stream CapturedFrame);
+
+  // Streams what changed in the root file system as an OCI image layer: a
+  // tar archive of the overlay's upper layer, with deletions as `.wh.`
+  // files and replaced directories marked opaque.
+  rpc ExportChanges(ExportChangesRequest) returns (stream Chunk);
 }
+
+message ExportChangesRequest {}
 
 message CaptureRequest {
   // Interface name; empty means eth0.

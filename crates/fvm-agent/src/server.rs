@@ -10,8 +10,8 @@ use fvm_proto::agent::v1::agent_server::{Agent, AgentServer};
 use fvm_proto::agent::v1::{
     ActivityRequest, ActivityResponse, CaptureRequest, Chunk, CopyInRequest, CopyInResponse,
     CopyOutRequest, DiffEntry, DiffRequest, EnsureAccountRequest, EnsureAccountResponse,
-    ExecRequest, FreezeRequest, FreezeResponse, HelloRequest, HelloResponse, MountRequest,
-    MountResponse, ShutdownRequest, ShutdownResponse, TunnelRequest, copy_in_request,
+    ExecRequest, ExportChangesRequest, FreezeRequest, FreezeResponse, HelloRequest, HelloResponse,
+    MountRequest, MountResponse, ShutdownRequest, ShutdownResponse, TunnelRequest, copy_in_request,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -103,6 +103,7 @@ impl Agent for AgentService {
             capability::MOUNT,
             capability::FREEZE,
             capability::CAPTURE,
+            capability::EXPORT,
         ];
         if Path::new("/run/fvm/rw/upper").is_dir() {
             capabilities.push(capability::ROOT_OVERLAY);
@@ -219,6 +220,16 @@ impl Agent for AgentService {
             })?;
         tracing::info!(%target, "share mounted");
         Ok(Response::new(MountResponse {}))
+    }
+
+    type ExportChangesStream = ReceiverStream<Result<Chunk, Status>>;
+
+    async fn export_changes(
+        &self,
+        _request: Request<ExportChangesRequest>,
+    ) -> Result<Response<Self::ExportChangesStream>, Status> {
+        tracing::info!("exporting changes");
+        crate::files::export_changes().map(|rx| Response::new(ReceiverStream::new(rx)))
     }
 
     type CaptureStream = crate::capture::FrameStream;

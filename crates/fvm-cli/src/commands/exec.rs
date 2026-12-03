@@ -14,15 +14,38 @@ use crate::error::CliError;
 use crate::session::{self, ExecOptions};
 
 pub(crate) async fn exec(args: ExecArgs) -> Result<ExitCode, CliError> {
-    let options = exec_options(&args.exec, args.command)?;
+    let mut options = exec_options(&args.exec, args.command)?;
+    let vm = crate::commands::vm::get(&args.vm).await?;
+    if let Some(spec) = &vm.spec {
+        apply_image_defaults(&mut options, &spec.image, true);
+    }
     run_in(&args.vm, options).await
 }
 
+/// Adds what the image's config declares: its environment (under what
+/// `-e` set), and its working directory unless `-w` chose one or this is a
+/// login shell, which starts at home.
+pub(crate) fn apply_image_defaults(options: &mut ExecOptions, image: &str, use_workdir: bool) {
+    let Ok(paths) = Paths::discover() else { return };
+    let defaults = fvm_image::ImageStore::new(&paths).defaults(image);
+    for (key, value) in defaults.env {
+        options.env.entry(key).or_insert(value);
+    }
+    if use_workdir && options.cwd.is_none() && !options.argv.is_empty() {
+        options.cwd = defaults.workdir;
+    }
+}
+
 pub(crate) async fn shell(args: ShellArgs) -> Result<ExitCode, CliError> {
-    let options = ExecOptions {
+    let mut options = ExecOptions {
         tty: fvm_term::is_interactive(),
         ..exec_options(&ExecOptionsArgs::default(), Vec::new())?
     };
+    if let Ok(vm) = crate::commands::vm::get(&args.vm).await
+        && let Some(spec) = &vm.spec
+    {
+        apply_image_defaults(&mut options, &spec.image, false);
+    }
     let mut agent = agent_of(&args.vm).await?;
     let user = login_account(&mut agent, &args.vm, args.user, args.root).await?;
     session::exec(&mut agent, ExecOptions { user, ..options })

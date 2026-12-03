@@ -75,7 +75,11 @@ fn parse(arg: &str) -> Result<Location, CliError> {
     })
 }
 
-async fn upload(agent: &mut Agent, source: PathBuf, destination: String) -> Result<u64, CliError> {
+pub(crate) async fn upload(
+    agent: &mut Agent,
+    source: PathBuf,
+    destination: String,
+) -> Result<u64, CliError> {
     let name = std::path::absolute(&source)?
         .file_name()
         .map(PathBuf::from)
@@ -97,6 +101,10 @@ async fn upload(agent: &mut Agent, source: PathBuf, destination: String) -> Resu
         });
         let mut builder = tar::Builder::new(writer);
         builder.follow_symlinks(false);
+        // tar guesses holes from allocated blocks, which some file systems
+        // (WSL's Windows drives, data not written back yet) report as 0:
+        // it would send zeros.
+        builder.sparse(false);
         if meta.is_dir() {
             builder.append_dir_all(&name, &source)?;
         } else {

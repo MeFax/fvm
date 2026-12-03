@@ -137,8 +137,22 @@ async fn pull_image(
     name: &str,
     show_progress: bool,
 ) -> Result<ImageInfo, CliError> {
-    let progress = move |event: PullEvent| {
-        if !show_progress {
+    let progress = progress_printer(show_progress);
+    let image = store.pull(name, &progress).await?;
+    if show_progress {
+        eprintln!(
+            "Pulled {} ({})",
+            image.name,
+            ByteSize::from_bytes(image.size_bytes).human()
+        );
+    }
+    Ok(image)
+}
+
+/// Prints pull and disk-building progress to stderr, when `show`.
+pub(crate) fn progress_printer(show: bool) -> impl Fn(PullEvent) + Send + Sync {
+    move |event: PullEvent| {
+        if !show {
             return;
         }
         match event {
@@ -166,16 +180,7 @@ async fn pull_image(
             PullEvent::Formatting => eprintln!("  building the disk"),
             _ => {}
         }
-    };
-    let image = store.pull(name, &progress).await?;
-    if show_progress {
-        eprintln!(
-            "Pulled {} ({})",
-            image.name,
-            ByteSize::from_bytes(image.size_bytes).human()
-        );
     }
-    Ok(image)
 }
 
 fn store() -> Result<ImageStore, CliError> {

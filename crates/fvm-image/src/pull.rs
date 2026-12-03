@@ -59,13 +59,16 @@ pub(crate) async fn pull(
         .map_err(|_| ImageError::InvalidReference(name.to_owned()))?;
     let client = Client::new(ClientConfig {
         platform_resolver: Some(Box::new(linux_resolver)),
-        ..Default::default()
+        ..crate::build::client_config(reference.resolve_registry())
     });
-    let (manifest, digest) =
-        retry(|| client.pull_image_manifest(&reference, &RegistryAuth::Anonymous))
+    let (manifest, digest, config) =
+        retry(|| client.pull_manifest_and_config(&reference, &RegistryAuth::Anonymous))
             .await
             .map_err(|err| ImageError::Registry(describe(&err)))?;
     let digest_hex = sha256_hex(&digest)?;
+    // Kept for `fvm build` (a base image's layers and settings) and `fvm
+    // push`.
+    store.keep_manifest(&digest_hex, &manifest, config.as_bytes())?;
     progress(PullEvent::Resolved {
         reference: reference.whole(),
         digest: digest.clone(),
@@ -160,7 +163,7 @@ async fn download(
 }
 
 /// Flattens the layers and formats the disk, off the async runtime.
-async fn build_disk(
+pub(crate) async fn build_disk(
     layers: Vec<PathBuf>,
     disk: &Path,
     progress: &(dyn Fn(PullEvent) + Send + Sync),

@@ -4,6 +4,7 @@ mod cli;
 mod client;
 mod commands;
 mod config;
+mod dockerfile;
 mod embedded;
 mod error;
 mod output;

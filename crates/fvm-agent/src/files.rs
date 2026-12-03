@@ -143,6 +143,78 @@ fn is_opaque(path: &Path) -> bool {
     len == 1 && value[0] == b'y'
 }
 
+/// Streams the upper layer as an OCI layer: changed files as they are,
+/// deletions as `.wh.NAME`, replaced directories with `.wh..wh..opq`. The
+/// agent's own untouched boot-time files stay out, so a build does not bake
+/// in its VM's hostname or resolver.
+pub(crate) fn export_changes() -> Result<mpsc::Receiver<Result<Chunk, Status>>, Status> {
+    let upper = Path::new(UPPER);
+    if !upper.is_dir() {
+        return Err(Status::failed_precondition(
+            "the root file system is not an overlay",
+        ));
+    }
+    let (tx, rx) = mpsc::channel(QUEUE);
+    tokio::task::spawn_blocking(move || {
+        let writer = ChannelWriter::new(tx.clone(), CHUNK, |data| Ok(Chunk { data }));
+        let mut builder = tar::Builder::new(writer);
+        builder.follow_symlinks(false);
+        // Plain entries only: GNU sparse ones are not something every
+        // registry client reads, and tar's guess at holes, from allocated
+        // blocks, takes data not written back yet for holes.
+        builder.sparse(false);
+        let result = export_dir(&mut builder, Path::new(UPPER), Path::new(""))
+            .and_then(|()| builder.into_inner())
+            .and_then(|mut writer| writer.flush());
+        if let Err(err) = result {
+            let _ = tx.blocking_send(Err(Status::internal(format!("export failed: {err}"))));
+        }
+    });
+    Ok(rx)
+}
+
+fn export_dir<W: Write>(builder: &mut tar::Builder<W>, dir: &Path, rel: &Path) -> io::Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<io::Result<_>>()?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name();
+        let rel_path = rel.join(&name);
+        let meta = fs::symlink_metadata(&path)?;
+        let file_type = meta.file_type();
+        if file_type.is_char_device() && meta.rdev() == 0 {
+            let mut whiteout = Vec::from(b".wh.".as_slice());
+            whiteout.extend_from_slice(name.as_bytes());
+            let target = rel.join(std::ffi::OsStr::from_bytes(&whiteout));
+            append_empty(builder, &target)?;
+            continue;
+        }
+        if file_type.is_socket() {
+            continue;
+        }
+        if !file_type.is_dir() && is_untouched_own_file(&Path::new("/").join(&rel_path), &meta) {
+            continue;
+        }
+        builder.append_path_with_name(&path, &rel_path)?;
+        if file_type.is_dir() {
+            if is_opaque(&path) {
+                append_empty(builder, &rel_path.join(".wh..wh..opq"))?;
+            }
+            export_dir(builder, &path, &rel_path)?;
+        }
+    }
+    Ok(())
+}
+
+/// An empty regular file: how OCI layers spell whiteouts.
+fn append_empty<W: Write>(builder: &mut tar::Builder<W>, path: &Path) -> io::Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_size(0);
+    header.set_mode(0o644);
+    builder.append_data(&mut header, path, io::empty())
+}
+
 /// Streams a tar archive of `path`. The archive holds one top-level entry
 /// named after the path's last component.
 pub(crate) fn copy_out(path: &str) -> Result<mpsc::Receiver<Result<Chunk, Status>>, Status> {
@@ -162,6 +234,9 @@ pub(crate) fn copy_out(path: &str) -> Result<mpsc::Receiver<Result<Chunk, Status
         let writer = ChannelWriter::new(tx.clone(), CHUNK, |data| Ok(Chunk { data }));
         let mut builder = tar::Builder::new(writer);
         builder.follow_symlinks(false);
+        // tar guesses holes from allocated blocks, which file systems report
+        // as 0 for data not written back yet: it would send zeros.
+        builder.sparse(false);
         let result = if meta.is_dir() {
             builder.append_dir_all(&name, &path)
         } else {
