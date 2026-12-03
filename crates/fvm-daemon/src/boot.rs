@@ -105,6 +105,17 @@ impl BootEnv {
     }
 }
 
+/// Live copies of a running VM's frames, where the host carries them.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn taps_of(network: Option<&NetworkHandle>) -> Option<fvm_net::Taps> {
+    network.and_then(NetworkHandle::taps)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub(crate) fn taps_of(_network: Option<&NetworkHandle>) -> Option<fvm_net::Taps> {
+    None
+}
+
 /// Serves a running VM's shared folders where the daemon does it itself
 /// (Windows: a 9P server per connection on a Hyper-V socket). Stops when
 /// dropped.

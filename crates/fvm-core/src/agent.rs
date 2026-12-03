@@ -31,6 +31,8 @@ pub mod capability {
     pub const MOUNT: &str = "mount";
     /// `Freeze` freezes and thaws the writable file system.
     pub const FREEZE: &str = "freeze";
+    /// `Capture` streams the guest's network frames.
+    pub const CAPTURE: &str = "capture";
 }
 
 /// vsock port where the agent takes the host's network frames when the VM

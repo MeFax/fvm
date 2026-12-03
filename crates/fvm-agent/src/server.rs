@@ -8,10 +8,10 @@ use fvm_core::agent::{PROTOCOL_VERSION, VSOCK_PORT, capability};
 use fvm_core::brand;
 use fvm_proto::agent::v1::agent_server::{Agent, AgentServer};
 use fvm_proto::agent::v1::{
-    ActivityRequest, ActivityResponse, Chunk, CopyInRequest, CopyInResponse, CopyOutRequest,
-    DiffEntry, DiffRequest, EnsureAccountRequest, EnsureAccountResponse, ExecRequest,
-    FreezeRequest, FreezeResponse, HelloRequest, HelloResponse, MountRequest, MountResponse,
-    ShutdownRequest, ShutdownResponse, TunnelRequest, copy_in_request,
+    ActivityRequest, ActivityResponse, CaptureRequest, Chunk, CopyInRequest, CopyInResponse,
+    CopyOutRequest, DiffEntry, DiffRequest, EnsureAccountRequest, EnsureAccountResponse,
+    ExecRequest, FreezeRequest, FreezeResponse, HelloRequest, HelloResponse, MountRequest,
+    MountResponse, ShutdownRequest, ShutdownResponse, TunnelRequest, copy_in_request,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -102,6 +102,7 @@ impl Agent for AgentService {
             capability::TUNNEL,
             capability::MOUNT,
             capability::FREEZE,
+            capability::CAPTURE,
         ];
         if Path::new("/run/fvm/rw/upper").is_dir() {
             capabilities.push(capability::ROOT_OVERLAY);
@@ -218,6 +219,15 @@ impl Agent for AgentService {
             })?;
         tracing::info!(%target, "share mounted");
         Ok(Response::new(MountResponse {}))
+    }
+
+    type CaptureStream = crate::capture::FrameStream;
+
+    async fn capture(
+        &self,
+        request: Request<CaptureRequest>,
+    ) -> Result<Response<Self::CaptureStream>, Status> {
+        crate::capture::start(&request.into_inner().interface).map(Response::new)
     }
 
     async fn freeze(

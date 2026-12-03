@@ -27,7 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "io-std", "sync", "time", "fs", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "io-std", "sync", "time", "fs", "net", "signal"] }
 tokio-stream.workspace = true
 tonic.workspace = true
 tower = { workspace = true, features = ["util"] }

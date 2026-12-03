@@ -51,6 +51,9 @@ pub(crate) enum Command {
     Connect(ConnectArgs),
     /// Print ssh settings that reach VMs as NAME.fvm through fvm.
     SshConfig(SshConfigArgs),
+    /// Network tools: `fvm net capture lab -o traffic.pcap`.
+    #[command(subcommand)]
+    Net(NetCommand),
     /// List VMs.
     #[command(visible_alias = "ps")]
     Ls(LsArgs),
@@ -352,6 +355,28 @@ pub(crate) struct PortArgs {
     /// Stop forwarding this host port. Repeatable.
     #[arg(long = "rm", value_name = "HOST")]
     pub(crate) remove: Vec<u16>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum NetCommand {
+    /// Record a running VM's traffic to a pcap file until Ctrl-C.
+    Capture(CaptureArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct CaptureArgs {
+    /// VM name or id.
+    pub(crate) vm: String,
+    /// pcap file to write; `-` writes to stdout, e.g. into
+    /// `wireshark -k -i -`.
+    #[arg(short, long, value_name = "FILE")]
+    pub(crate) output: PathBuf,
+    /// Stop after this many frames.
+    #[arg(long, value_name = "N")]
+    pub(crate) count: Option<u64>,
+    /// Stop after this long, e.g. 30s.
+    #[arg(long, value_name = "DURATION")]
+    pub(crate) duration: Option<HumanDuration>,
 }
 
 #[derive(Debug, Args)]

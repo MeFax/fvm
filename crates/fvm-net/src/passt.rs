@@ -143,6 +143,12 @@ impl PasstNetwork {
         Some(&self.attachment)
     }
 
+    /// passt carries the frames itself: no live copies on the host. Its
+    /// own pcap (`NetworkSpec::capture`) is set when it starts.
+    pub fn taps(&self) -> Option<crate::Taps> {
+        None
+    }
+
     /// Nothing to do once the guest is up: its virtio-net device is
     /// already connected.
     pub async fn attach_guest(&mut self, _agent: &AgentEndpoint) -> Result<(), NetworkError> {

@@ -94,6 +94,8 @@ struct RunHandle {
     tunnels: Tunnels,
     /// Shared folders the daemon serves itself; stopped with the VM.
     _shares: ShareServer,
+    /// Live copies of the frames, where the host relays them.
+    taps: Option<fvm_net::Taps>,
 }
 
 impl Manager {
@@ -222,6 +224,7 @@ impl Manager {
             stopped: stopped_rx,
             tunnels,
             _shares: booted.shares,
+            taps: boot::taps_of(booted.network.as_ref()),
         });
         state.record.state = State::Running;
         state.record.started_unix = now_unix();
@@ -646,6 +649,32 @@ impl Manager {
         copied
     }
 
+    /// Where a running VM's traffic can be captured: the host's copies of
+    /// its frames, or its agent, which captures inside the guest.
+    pub(crate) async fn capture_source(
+        &self,
+        reference: &str,
+    ) -> Result<CaptureSource, DaemonError> {
+        let slot = self.resolve(reference)?;
+        let state = slot.state.lock().await;
+        let Some(run) = state.run.as_ref() else {
+            return Err(wrong_state(&state.record));
+        };
+        if state.record.spec.network == crate::record::Network::None {
+            return Err(DaemonError::InvalidSpec(
+                "this VM has no network to capture".to_owned(),
+            ));
+        }
+        if let Some(taps) = &run.taps {
+            return Ok(CaptureSource::Host(taps.subscribe()));
+        }
+        run.live
+            .agent
+            .clone()
+            .map(CaptureSource::Guest)
+            .ok_or_else(|| DaemonError::InvalidSpec("the VM's agent is not reachable".to_owned()))
+    }
+
     pub(crate) async fn get(&self, reference: &str) -> Result<api::Vm, DaemonError> {
         let slot = self.resolve(reference)?;
         let state = slot.state.lock().await;
@@ -977,6 +1006,14 @@ async fn is_idle(endpoint: &AgentEndpoint, idle_for: Duration) -> bool {
         }
         None => false,
     }
+}
+
+/// Where `fvm net capture` gets frames from.
+pub(crate) enum CaptureSource {
+    /// Copies the host's relay makes.
+    Host(std::sync::mpsc::Receiver<fvm_net::Frame>),
+    /// The agent, capturing inside the guest.
+    Guest(AgentEndpoint),
 }
 
 /// Freezes or thaws a running guest's writable file system.

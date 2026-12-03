@@ -1,5 +1,6 @@
 //! One module per subcommand.
 
+mod capture;
 mod config;
 mod cp;
 mod daemon;
@@ -35,6 +36,7 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Port(args) => port::port(args, json).await,
         Command::Connect(args) => port::connect_stdio(args).await,
         Command::SshConfig(args) => ssh::ssh_config(args, json).await,
+        Command::Net(crate::cli::NetCommand::Capture(args)) => capture::capture(args, json).await,
         Command::Ls(args) => vm::list(args, json).await,
         Command::Set(args) => vm::set(args, json).await,
         Command::Snapshot(args) => snapshot::snapshot(args, json).await,

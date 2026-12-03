@@ -20,6 +20,7 @@
 #[cfg_attr(not(windows), allow(dead_code))]
 mod frames;
 mod policy;
+mod taps;
 
 #[cfg(unix)]
 mod egress;
@@ -32,6 +33,8 @@ use std::path::PathBuf;
 
 use fvm_core::network::{GuestAddressing, NetworkMode, PortForward};
 use thiserror::Error;
+
+pub use crate::taps::{Frame, Taps};
 
 #[cfg(windows)]
 pub use crate::gvproxy::{GvProxy as Backend, GvProxyNetwork as Network};

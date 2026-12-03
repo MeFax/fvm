@@ -52,6 +52,18 @@ service Daemon {
   // snapshots. It gets its own machine id and SSH host keys at first boot;
   // published ports, agent forwards and captures stay with the source.
   rpc ForkVm(ForkVmRequest) returns (Vm);
+
+  // Streams a running VM's network frames: from the host's relay where the
+  // daemon carries them (Windows), otherwise from inside the guest.
+  rpc CaptureTraffic(VmRef) returns (stream TrafficFrame);
+}
+
+message TrafficFrame {
+  bytes data = 1;
+  uint64 unix_nanos = 2;
+  // Captured on the host, where the guest cannot interfere; otherwise by
+  // the agent inside the guest.
+  bool host_side = 3;
 }
 
 message SnapshotRequest {

@@ -2,19 +2,21 @@
 
 use std::sync::Arc;
 
+use fvm_proto::agent::v1::CaptureRequest;
+use fvm_proto::agent::v1::agent_client::AgentClient;
 use fvm_proto::daemon::v1::daemon_server::Daemon;
 use fvm_proto::daemon::v1::{
     CreateVmRequest, ForkVmRequest, HelloRequest, HelloResponse, HoldEvent, ListSnapshotsResponse,
     ListVmsRequest, ListVmsResponse, PortRequest, RemoveSnapshotResponse, RemoveVmRequest,
     RemoveVmResponse, ShutdownRequest, ShutdownResponse, Snapshot, SnapshotRequest, StopVmRequest,
-    UpdateVmRequest, Vm, VmRef,
+    TrafficFrame, UpdateVmRequest, Vm, VmRef,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 use crate::API_VERSION;
-use crate::manager::Manager;
+use crate::manager::{CaptureSource, Manager};
 
 #[derive(Debug)]
 pub(crate) struct DaemonService {
@@ -102,6 +104,59 @@ impl Daemon for DaemonService {
                 manager.release(&id).await;
             }
         });
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    type CaptureTrafficStream = ReceiverStream<Result<TrafficFrame, Status>>;
+
+    async fn capture_traffic(
+        &self,
+        request: Request<VmRef>,
+    ) -> Result<Response<Self::CaptureTrafficStream>, Status> {
+        let source = self
+            .manager
+            .capture_source(&request.into_inner().vm)
+            .await?;
+        let (tx, rx) = mpsc::channel(1024);
+        match source {
+            CaptureSource::Host(frames) => {
+                // The relay's copies arrive on a blocking channel.
+                std::thread::spawn(move || {
+                    while let Ok(frame) = frames.recv() {
+                        let frame = TrafficFrame {
+                            data: frame.data,
+                            unix_nanos: frame.unix_nanos,
+                            host_side: true,
+                        };
+                        if tx.blocking_send(Ok(frame)).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+            CaptureSource::Guest(agent) => {
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                let channel = fvm_transport::host::connect(&agent, deadline)
+                    .await
+                    .map_err(|err| Status::unavailable(err.to_string()))?;
+                let mut frames = AgentClient::new(channel)
+                    .capture(CaptureRequest::default())
+                    .await?
+                    .into_inner();
+                tokio::spawn(async move {
+                    while let Ok(Some(frame)) = frames.message().await {
+                        let frame = TrafficFrame {
+                            data: frame.data,
+                            unix_nanos: frame.unix_nanos,
+                            host_side: false,
+                        };
+                        if tx.send(Ok(frame)).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        }
         Ok(Response::new(ReceiverStream::new(rx)))
     }
 

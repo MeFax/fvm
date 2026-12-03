@@ -19,6 +19,7 @@ use fvm_windows::socket::Socket;
 
 use crate::frames::FrameFilter;
 use crate::policy::EgressPolicy;
+use crate::taps::Taps;
 use crate::{NetworkError, NetworkSpec};
 
 mod file {
@@ -113,6 +114,7 @@ impl GvProxy {
             pipes: Some((stdin, stdout)),
             filter: FrameFilter::new(spec.mode, gateway, EgressPolicy::for_host(), &spec.forwards),
             log,
+            taps: Taps::default(),
         })
     }
 }
@@ -205,12 +207,18 @@ pub struct GvProxyNetwork {
     pipes: Option<(ChildStdin, ChildStdout)>,
     filter: FrameFilter,
     log: PathBuf,
+    taps: Taps,
 }
 
 impl GvProxyNetwork {
     /// Hyper-V VMs have no network device for it: always `None`.
     pub fn attachment(&self) -> Option<&NetworkAttachment> {
         None
+    }
+
+    /// Live copies of the frames the relay carries, both ways.
+    pub fn taps(&self) -> Option<Taps> {
+        Some(self.taps.clone())
     }
 
     /// Connects the guest's frame port to gvproxy, through the filter.
@@ -235,7 +243,13 @@ impl GvProxyNetwork {
         })
         .await
         .map_err(|err| NetworkError::Io(io::Error::other(err)))??;
-        relay(guest, to_proxy, from_proxy, self.filter.clone());
+        relay(
+            guest,
+            to_proxy,
+            from_proxy,
+            self.filter.clone(),
+            self.taps.clone(),
+        );
         Ok(())
     }
 }
@@ -250,16 +264,25 @@ impl Drop for GvProxyNetwork {
 /// Moves frames between the guest and gvproxy on two threads. Guest frames
 /// pass the filter; gvproxy's go to the guest unchanged, once the filter has
 /// seen them.
-fn relay(guest: Socket, to_proxy: ChildStdin, from_proxy: ChildStdout, filter: FrameFilter) {
+fn relay(
+    guest: Socket,
+    to_proxy: ChildStdin,
+    from_proxy: ChildStdout,
+    filter: FrameFilter,
+    taps: Taps,
+) {
     let guest = std::sync::Arc::new(guest);
     let outbound = std::sync::Arc::clone(&guest);
     let inbound_filter = filter.clone();
+    let inbound_taps = taps.clone();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(&*outbound);
         let mut writer = BufWriter::new(to_proxy);
         let mut frame = vec![0u8; MAX_FRAME];
         let mut dropped = 0u64;
         while let Ok(len) = read_frame(&mut reader, &mut frame) {
+            // Captures see what the guest sent, filtered or not.
+            taps.send(&frame[..len]);
             if filter.permits(&frame[..len]) {
                 let ok = writer
                     .write_all(&(len as u16).to_le_bytes())
@@ -283,6 +306,7 @@ fn relay(guest: Socket, to_proxy: ChildStdin, from_proxy: ChildStdout, filter: F
         let mut frame = vec![0u8; MAX_FRAME];
         while let Ok(len) = read_frame(&mut reader, &mut frame) {
             inbound_filter.observe(&frame[..len]);
+            inbound_taps.send(&frame[..len]);
             let ok = writer
                 .write_all(&(len as u16).to_le_bytes())
                 .and_then(|()| writer.write_all(&frame[..len]))

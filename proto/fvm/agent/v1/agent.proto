@@ -56,6 +56,20 @@ service Agent {
   // Freezes the writable file system so the host can copy its disk
   // consistently, or thaws it. A freeze thaws by itself after a minute.
   rpc Freeze(FreezeRequest) returns (FreezeResponse);
+
+  // Streams every frame the guest's interface sends and receives, until
+  // the host stops reading.
+  rpc Capture(CaptureRequest) returns (stream CapturedFrame);
+}
+
+message CaptureRequest {
+  // Interface name; empty means eth0.
+  string interface = 1;
+}
+
+message CapturedFrame {
+  bytes data = 1;
+  uint64 unix_nanos = 2;
 }
 
 message FreezeRequest {
