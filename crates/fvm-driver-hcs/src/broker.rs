@@ -56,8 +56,6 @@ const KERNEL_PARAMS: &str = concat!(
     "console=ttyS0,115200 8250_core.nr_uarts=1 8250_core.skip_txen_test=1 ",
     "initcall_blacklist=virtio_vsock_init quiet panic=-1",
 );
-/// How often the broker asks HCS whether a VM still runs.
-const POLL: Duration = Duration::from_millis(200);
 const MAX_DISKS: usize = 8;
 const MAX_CMDLINE: usize = 4096;
 const MIN_MEMORY_MIB: u64 = 128;
@@ -336,32 +334,34 @@ async fn supervise(
         }
     };
 
-    let reason = loop {
-        tokio::select! {
-            changed = stop.changed() => {
-                if changed.is_err() || *stop.borrow() {
-                    let system = Arc::clone(&system);
-                    // Fails when the VM has already stopped, which is the goal.
-                    let _ = tokio::task::spawn_blocking(move || system.terminate()).await;
-                    break String::new();
-                }
-            }
-            () = tokio::time::sleep(POLL) => {
-                let probe = Arc::clone(&system);
-                let state = tokio::task::spawn_blocking(move || probe.properties("{}"))
-                    .await
-                    .unwrap_or_else(|err| Err(io::Error::other(err)));
-                match state {
-                    Ok(document) if property(&document, "State").as_deref() != Some("Stopped") => {}
-                    Ok(_) => break String::new(),
-                    Err(err) => break err.to_string(),
-                }
-            }
+    // A stop request, or the caller hanging up.
+    let stopping = async {
+        let _ = stop.wait_for(|stop| *stop).await;
+    };
+    let mut exit = system.exit();
+    let ended = async {
+        exit.wait_for(Option::is_some)
+            .await
+            .map(|status| status.clone().unwrap_or_default())
+    };
+    let reason = tokio::select! {
+        () = stopping => {
+            let system = Arc::clone(&system);
+            // Fails when the VM has already stopped, which is the goal.
+            let _ = tokio::task::spawn_blocking(move || system.terminate()).await;
+            String::new()
         }
+        status = ended => match status {
+            Ok(status) => {
+                tracing::debug!(vm = %vm.id, %status, "exited");
+                system::exit_reason(&status)
+            }
+            Err(_) => String::from("lost track of the VM"),
+        },
     };
     drop(system);
     revoke(&vm).await;
-    tracing::info!(vm = %vm.id, "stopped");
+    tracing::info!(vm = %vm.id, %reason, "stopped");
     send(exited(reason)).await;
 }
 
