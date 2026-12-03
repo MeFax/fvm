@@ -18,12 +18,23 @@ fvm diff lab                                 # what changed vs. the image
 fvm stop lab && fvm start lab                # changes survive restarts
 fvm ls --json                                # every command speaks JSON
 fvm rm -f lab
+
+fvm run -d -v ./src:/src:ro --ttl 2h debian  # share a folder; gone in two hours
+fvm snapshot lab clean && fvm fork lab lab2  # disk snapshots and forks
+fvm port lab 8080:80 && fvm ssh-config lab   # forward later; ssh/scp/VS Code
+fvm build -t tools . && fvm push tools ghcr.io/me/tools   # Dockerfile to VM image
+fvm run --bridge br0 debian                  # one more machine on your LAN (Linux)
+fvm update                                   # the latest release, in place
 ```
+
+Python and TypeScript programs can drive it through the SDKs in
+[`sdk/`](sdk), and `fvm plugin install` adds commands.
 
 fvm boots a real virtual machine (KVM on Linux, Hyper-V on Windows 11) for
 every run, so untrusted programs, pentest tools and experiments never touch the
 host kernel. A full `fvm run alpine -- true` cycle (boot, run, power off, clean
-up) takes about 135 ms on Linux and 1.2 s on Windows.
+up) takes about 175 ms on Linux, about 115 ms once a memory template of that
+kind of VM exists, and 1.2 s on Windows.
 
 > Status: early development, no release yet. x86_64 Linux and Windows 11 hosts.
 
@@ -75,12 +86,16 @@ See [docs/plan.md](docs/plan.md) for the full plan (Turkish) and
 | `fvm-proto` | gRPC code generated from [`proto/`](proto). |
 | `fvm-transport` | Agent channel: hybrid vsock (host), vsock listener (guest). |
 | `fvm-driver-chv` | Cloud Hypervisor driver. |
-| `fvm-net` | Guest networking: one rootless passt process per VM. |
+| `fvm-net` | Guest networking: rootless passt on Linux, gvproxy on Windows, TAP devices for `bridge`. |
 | `fvm-daemon` | Owns VMs: lifecycle, state, cleanup (`fvm daemon run`). |
 | `fvm-image` | Image store: pull OCI images, flatten layers, build disks. |
 | `fvm-term` | Raw mode, terminal size, resize events. |
 | `fvm-agent` | Guest init and agent. |
 | `fvm-cli` | The `fvm` binary. |
+| `fvm-disk` | ext4 and VHD writers, sparse disk copies. |
+| `fvm-9p` | 9P2000.L server for shared folders on Windows. |
+| `fvm-driver-hcs`, `fvm-windows` | Hyper-V driver and Windows plumbing. |
+| `sdk/` | Python and TypeScript SDKs over the CLI. |
 | `xtask` | Dev tasks: pinned downloads, initramfs, dev images. |
 
 ## Development

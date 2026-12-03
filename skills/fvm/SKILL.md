@@ -50,13 +50,25 @@ fvm diff --json sample                 # files it added, changed or deleted
 fvm rm -f sample
 ```
 
-Use `--capture traffic.pcap` with a network mode to record its traffic.
+Use `--capture traffic.pcap` with a network mode to record its traffic, or
+`fvm net capture -o traffic.pcap sample` on a running VM.
+
+## Keeping state
+
+```sh
+fvm run -d --name work --ttl 2h -v "$PWD":/src:ro --label owner=$SESSION ubuntu:24.04
+fvm snapshot work clean                # the disk, now
+fvm restore work clean                 # back to it (stopped VM)
+fvm fork work work2 --start            # an independent copy
+```
 
 ## Images
 
 Any OCI image works: `alpine`, `debian:13`, `ubuntu:24.04`,
 `kalilinux/kali-rolling`, `ghcr.io/owner/image:tag`. Missing images are
-pulled on first use; `fvm images --json` lists local ones.
+pulled on first use; `fvm images --json` lists local ones and
+`fvm search --json WORDS` finds more. `fvm build -t NAME DIR` turns a
+Dockerfile into an image, in a VM.
 
 ## When something fails
 
