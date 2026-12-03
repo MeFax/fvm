@@ -59,6 +59,10 @@ pub(crate) fn power_off() -> ! {
     }
 }
 
+/// Files the agent writes for the guest; `Diff` leaves them out until
+/// something else changes them.
+pub(crate) const OWN_FILES: &[&str] = &["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"];
+
 fn prepare() -> io::Result<()> {
     mount_api_filesystems()?;
     let params = BootParams::from_cmdline(&fs::read_to_string("/proc/cmdline")?);
@@ -84,7 +88,7 @@ fn prepare() -> io::Result<()> {
         crate::net::configure(params.network.as_ref());
     }
     // `Diff` should not report the agent's own housekeeping.
-    crate::files::remember_own_files(&["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"]);
+    crate::files::remember_own_files(OWN_FILES);
     Ok(())
 }
 

@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 use fvm_proto::agent::v1::{Chunk, DiffEntry, diff_entry::Kind};
 use fvm_transport::blocking::{ChannelReader, ChannelWriter};
@@ -25,9 +25,10 @@ const QUEUE: usize = 8;
 
 /// Files the agent itself writes at boot, with the size and mtime they had
 /// right after. `Diff` reports them only if something changed them later.
-static OWN_FILES: OnceLock<Vec<(PathBuf, u64, i64)>> = OnceLock::new();
+static OWN_FILES: Mutex<Vec<(PathBuf, u64, i64)>> = Mutex::new(Vec::new());
 
-/// Records the agent's own boot-time writes. Called once by `init`.
+/// Records the agent's own writes: by `init` at boot, and again after a
+/// restore from a template renames the host.
 pub(crate) fn remember_own_files(paths: &[&str]) {
     let state = paths
         .iter()
@@ -40,17 +41,21 @@ pub(crate) fn remember_own_files(paths: &[&str]) {
             ))
         })
         .collect();
-    let _ = OWN_FILES.set(state);
+    *OWN_FILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
 }
 
 fn is_untouched_own_file(path: &Path, meta: &Metadata) -> bool {
-    OWN_FILES.get().is_some_and(|own| {
-        own.iter().any(|(own_path, len, mtime)| {
+    OWN_FILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|(own_path, len, mtime)| {
             own_path == path
                 && *len == meta.len()
                 && *mtime == meta.mtime_nsec() + meta.mtime() * 1_000_000_000
         })
-    })
 }
 
 /// Lists the changes in the upper layer, sorted by path.

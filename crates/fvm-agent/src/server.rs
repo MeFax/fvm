@@ -11,7 +11,8 @@ use fvm_proto::agent::v1::{
     ActivityRequest, ActivityResponse, CaptureRequest, Chunk, CopyInRequest, CopyInResponse,
     CopyOutRequest, DiffEntry, DiffRequest, EnsureAccountRequest, EnsureAccountResponse,
     ExecRequest, ExportChangesRequest, FreezeRequest, FreezeResponse, HelloRequest, HelloResponse,
-    MountRequest, MountResponse, ShutdownRequest, ShutdownResponse, TunnelRequest, copy_in_request,
+    MountRequest, MountResponse, RestoredRequest, RestoredResponse, ShutdownRequest,
+    ShutdownResponse, TunnelRequest, copy_in_request,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -104,6 +105,7 @@ impl Agent for AgentService {
             capability::FREEZE,
             capability::CAPTURE,
             capability::EXPORT,
+            capability::RESTORED,
         ];
         if Path::new("/run/fvm/rw/upper").is_dir() {
             capabilities.push(capability::ROOT_OVERLAY);
@@ -233,6 +235,20 @@ impl Agent for AgentService {
     ) -> Result<Response<Self::ExportChangesStream>, Status> {
         tracing::info!("exporting changes");
         crate::files::export_changes().map(|rx| Response::new(ReceiverStream::new(rx)))
+    }
+
+    async fn restored(
+        &self,
+        request: Request<RestoredRequest>,
+    ) -> Result<Response<RestoredResponse>, Status> {
+        let request = request.into_inner();
+        tracing::info!(hostname = %request.hostname, "restored from a template");
+        tokio::task::spawn_blocking(move || {
+            crate::snapshot::restored(&request.hostname, request.unix_nanos, &request.entropy);
+        })
+        .await
+        .map_err(|err| Status::internal(err.to_string()))?;
+        Ok(Response::new(RestoredResponse {}))
     }
 
     type CaptureStream = crate::capture::FrameStream;

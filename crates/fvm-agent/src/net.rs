@@ -205,6 +205,19 @@ pub(crate) fn current_address() -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(inet.sin_addr.s_addr.to_ne_bytes()))
 }
 
+/// After a restore from a template: tells the new network backend the
+/// guest is there, as at boot.
+pub(crate) fn announce_again() {
+    let params = std::fs::read_to_string("/proc/cmdline")
+        .map(|cmdline| crate::boot::BootParams::from_cmdline(&cmdline))
+        .ok();
+    if let Some(config) = params.and_then(|params| params.network)
+        && let Some(gateway) = config.gateway
+    {
+        announce(config.address, gateway);
+    }
+}
+
 /// Makes the guest's MAC address known to the host side.
 ///
 /// A user-mode backend such as passt learns the guest's MAC from the first

@@ -260,7 +260,12 @@ impl Manager {
         // The fork has its own identity now.
         state.record.reidentify = false;
         self.store.save(&state.record)?;
-        tracing::info!(vm = %state.record.name, boot_ms = booted.boot_ms, "running");
+        tracing::info!(
+            vm = %state.record.name,
+            boot_ms = booted.boot_ms,
+            from_template = booted.from_template,
+            "running"
+        );
         self.emit(
             "running",
             &state.record,

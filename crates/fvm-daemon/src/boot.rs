@@ -7,18 +7,21 @@ use std::time::Duration;
 use fvm_core::agent::PROTOCOL_VERSION;
 use fvm_core::cmdline::{KernelCmdline, key};
 use fvm_core::driver::{AgentEndpoint, Disk, DiskFormat, Driver, LaunchSpec, Machine};
-use fvm_core::network::{GuestAddressing, NetworkMode};
+use fvm_core::network::{GuestAddressing, NetworkAttachment, NetworkMode};
 use fvm_core::paths::{Paths, asset};
 use fvm_core::resources::ByteSize;
 use fvm_core::share::Share;
 use fvm_core::vm::VmId;
 use fvm_proto::agent::v1::agent_client::AgentClient;
-use fvm_proto::agent::v1::{HelloRequest, HelloResponse, MountRequest, mount_request};
+use fvm_proto::agent::v1::{
+    HelloRequest, HelloResponse, MountRequest, RestoredRequest, mount_request,
+};
 use fvm_transport::TransportError;
 use tokio::time::Instant;
 
 use crate::error::DaemonError;
 use crate::record::{ShareRecord, VmRecord};
+use crate::templates;
 
 /// How long the guest may take to boot and answer.
 const AGENT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -36,9 +39,9 @@ pub(crate) type NetworkHandle = ();
 /// Where the guest finds its disks: virtio-blk under Cloud Hypervisor, SCSI
 /// under Hyper-V.
 #[cfg(not(windows))]
-const DEVICES: [&str; 2] = ["/dev/vda", "/dev/vdb"];
+pub(crate) const DEVICES: [&str; 2] = ["/dev/vda", "/dev/vdb"];
 #[cfg(windows)]
-const DEVICES: [&str; 2] = ["/dev/sda", "/dev/sdb"];
+pub(crate) const DEVICES: [&str; 2] = ["/dev/sda", "/dev/sdb"];
 
 /// What booting needs, resolved once at daemon start.
 #[derive(Debug)]
@@ -48,6 +51,9 @@ pub(crate) struct BootEnv {
     net: Option<fvm_net::Backend>,
     kernel: PathBuf,
     initramfs: PathBuf,
+    /// The hypervisor binary, when the driver runs one; part of a
+    /// template's identity.
+    vmm: Option<PathBuf>,
     images: fvm_image::ImageStore,
 }
 
@@ -88,6 +94,7 @@ impl BootEnv {
             net: fvm_net::Backend::locate(&assets),
             kernel,
             initramfs,
+            vmm,
             images: fvm_image::ImageStore::new(paths),
         })
     }
@@ -102,6 +109,18 @@ impl BootEnv {
     /// The disk of a local image.
     pub(crate) fn resolve_image(&self, name: &str) -> Option<PathBuf> {
         self.images.resolve(name)
+    }
+
+    /// What templates are made with.
+    fn template_inputs(&self) -> templates::Inputs {
+        templates::Inputs {
+            driver: Arc::clone(&self.driver),
+            #[cfg(any(target_os = "linux", windows))]
+            net: self.net.clone(),
+            kernel: self.kernel.clone(),
+            initramfs: self.initramfs.clone(),
+            vmm: self.vmm.clone(),
+        }
     }
 }
 
@@ -194,6 +213,8 @@ pub(crate) struct Booted {
     pub(crate) endpoint: AgentEndpoint,
     pub(crate) boot_ms: u64,
     pub(crate) address: Option<String>,
+    /// Restored from a template rather than booted.
+    pub(crate) from_template: bool,
 }
 
 /// Boots the VM described by `record` and waits for its agent.
@@ -276,13 +297,42 @@ pub(crate) async fn boot(
         state_dir: runtime_dir,
         log_dir: data_dir,
     };
-    let mut machine = env
-        .driver
-        .launch(spec)
-        .await
-        .map_err(|err| DaemonError::Boot(err.to_string()))?;
+    let kind = template_kind(env, paths, record, &spec);
+    let mut restored = None;
+    if let Some(kind) = kind {
+        let inputs = env.template_inputs();
+        match templates::find(paths, &inputs, &kind) {
+            Some(template) => match restore(env, &template, spec.clone(), &record.name).await {
+                Ok(done) => {
+                    template.touch();
+                    restored = Some(done);
+                }
+                Err(err) => {
+                    // The network backend takes the next VMM as it took
+                    // this one; booting goes on with it.
+                    tracing::warn!(vm = %record.name, %err, "the template did not restore; booting");
+                    template.discard();
+                    templates::make_later(paths, &inputs, kind);
+                }
+            },
+            None => templates::make_later(paths, &inputs, kind),
+        }
+    }
+    let from_template = restored.is_some();
+    let (machine, hello) = match restored {
+        Some(done) => done,
+        None => {
+            let mut machine = env
+                .driver
+                .launch(spec)
+                .await
+                .map_err(|err| DaemonError::Boot(err.to_string()))?;
+            let endpoint = machine.agent_endpoint().clone();
+            let hello = wait_for_agent(machine.as_mut(), &endpoint).await?;
+            (machine, hello)
+        }
+    };
     let endpoint = machine.agent_endpoint().clone();
-    let hello = wait_for_agent(machine.as_mut(), &endpoint).await?;
     if let Some((network, _)) = network.as_mut() {
         network
             .attach_guest(&endpoint)
@@ -303,7 +353,103 @@ pub(crate) async fn boot(
         network: network.map(|(network, _)| network),
         endpoint,
         boot_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        from_template,
     })
+}
+
+/// The kind of template `record` can start from: one booting from a
+/// blank state (no disk, or a disk never booted), with no shared folders,
+/// on a driver that can snapshot. `None` for everything else.
+fn template_kind(
+    env: &BootEnv,
+    paths: &Paths,
+    record: &VmRecord,
+    spec: &LaunchSpec,
+) -> Option<templates::Kind> {
+    if !env.driver.can_snapshot() || !record.spec.shares.is_empty() || record.reidentify {
+        return None;
+    }
+    if !templates::enabled(paths) {
+        templates::clear(paths);
+        return None;
+    }
+    let network = match &spec.network {
+        None => false,
+        Some(NetworkAttachment::VhostUser { .. }) => true,
+        Some(_) => return None,
+    };
+    let disk_bytes = match spec.disks.len() {
+        1 => 0,
+        // A disk that has booted holds the guest's data, not the blank
+        // file system a template saw.
+        2 if record.started_unix == 0 => record.spec.disk_bytes,
+        _ => return None,
+    };
+    Some(templates::Kind {
+        image: spec.disks.first()?.path.clone(),
+        cpus: spec.cpus,
+        memory_bytes: spec.memory.bytes(),
+        network,
+        disk_bytes,
+    })
+}
+
+/// Starts the VM of `spec` from `template` and gives it its identity.
+async fn restore(
+    env: &BootEnv,
+    template: &templates::Template,
+    spec: LaunchSpec,
+    hostname: &str,
+) -> Result<(Box<dyn Machine>, HelloResponse), DaemonError> {
+    if let (Some(from), Some(disk)) = (template.rw_disk(), spec.disks.get(1)) {
+        let to = disk.path.clone();
+        tokio::task::spawn_blocking(move || fvm_disk::copy_disk(&from, &to))
+            .await
+            .map_err(|err| DaemonError::Boot(err.to_string()))??;
+    }
+    let mut machine = env
+        .driver
+        .restore(spec, &template.snapshot())
+        .await
+        .map_err(|err| DaemonError::Boot(err.to_string()))?;
+    let endpoint = machine.agent_endpoint().clone();
+    let woke = async {
+        let hello = wait_for_agent(machine.as_mut(), &endpoint).await?;
+        if !hello
+            .capabilities
+            .iter()
+            .any(|name| name == fvm_core::agent::capability::RESTORED)
+        {
+            return Err(DaemonError::Boot(
+                "the template's agent is too old".to_owned(),
+            ));
+        }
+        let channel = fvm_transport::host::connect(&endpoint, Instant::now() + AGENT_TIMEOUT)
+            .await
+            .map_err(|err| DaemonError::Boot(err.to_string()))?;
+        let unix_nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
+            });
+        AgentClient::new(channel)
+            .restored(RestoredRequest {
+                hostname: hostname.to_owned(),
+                unix_nanos,
+                entropy: templates::entropy(),
+            })
+            .await
+            .map_err(|status| DaemonError::Boot(status.message().to_owned()))?;
+        Ok(hello)
+    }
+    .await;
+    match woke {
+        Ok(hello) => Ok((machine, hello)),
+        Err(err) => {
+            let _ = machine.kill().await;
+            Err(err)
+        }
+    }
 }
 
 /// What to say when the network backend is missing.
@@ -366,7 +512,7 @@ async fn start_network(
 }
 
 /// Waits until the agent answers `Hello`, failing early if the VM stops.
-async fn wait_for_agent(
+pub(crate) async fn wait_for_agent(
     machine: &mut dyn Machine,
     endpoint: &AgentEndpoint,
 ) -> Result<HelloResponse, DaemonError> {

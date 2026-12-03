@@ -65,9 +65,25 @@ service Agent {
   // tar archive of the overlay's upper layer, with deletions as `.wh.`
   // files and replaced directories marked opaque.
   rpc ExportChanges(ExportChangesRequest) returns (stream Chunk);
+
+  // The VM was just restored from a template, a snapshot of another VM's
+  // memory: take this VM's identity. Sets the clock, reseeds the random
+  // number generator, renames the host, makes a new machine id and tells
+  // the network the guest is there.
+  rpc Restored(RestoredRequest) returns (RestoredResponse);
 }
 
 message ExportChangesRequest {}
+
+message RestoredRequest {
+  string hostname = 1;
+  // The host's wall clock, in nanoseconds since the Unix epoch.
+  int64 unix_nanos = 2;
+  // Random bytes from the host, mixed into the guest's pool.
+  bytes entropy = 3;
+}
+
+message RestoredResponse {}
 
 message CaptureRequest {
   // Interface name; empty means eth0.

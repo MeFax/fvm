@@ -35,6 +35,8 @@ pub mod capability {
     pub const CAPTURE: &str = "capture";
     /// `ExportChanges` streams the root file system's changes as a layer.
     pub const EXPORT: &str = "export";
+    /// `Restored` gives a VM restored from a template its own identity.
+    pub const RESTORED: &str = "restored";
 }
 
 /// vsock port where the agent takes the host's network frames when the VM

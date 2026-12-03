@@ -111,6 +111,12 @@ pub enum DriverError {
     /// The spec asks for something the driver cannot do.
     #[error("invalid VM configuration: {0}")]
     InvalidSpec(String),
+    /// This driver cannot do that.
+    #[error("{0} is not supported by this hypervisor")]
+    Unsupported(&'static str),
+    /// The hypervisor refused a request.
+    #[error("the hypervisor refused: {0}")]
+    Refused(String),
     /// Any other I/O failure.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -125,6 +131,23 @@ pub trait Driver: Send + Sync + Debug {
     /// Boots a VM. Returns once the hypervisor is running; the agent may
     /// still be starting.
     async fn launch(&self, spec: LaunchSpec) -> Result<Box<dyn Machine>, DriverError>;
+
+    /// Whether [`Machine::snapshot`] and [`Driver::restore`] work: templates.
+    fn can_snapshot(&self) -> bool {
+        false
+    }
+
+    /// Starts a VM from a snapshot in `snapshot` ([`Machine::snapshot`]),
+    /// running at once, with the devices of `spec` in place of the
+    /// snapshot's: its sockets, disks and logs. `spec` must have the same
+    /// devices the snapshot's machine had.
+    async fn restore(
+        &self,
+        _spec: LaunchSpec,
+        _snapshot: &Path,
+    ) -> Result<Box<dyn Machine>, DriverError> {
+        Err(DriverError::Unsupported("restoring snapshots"))
+    }
 }
 
 /// A VM started by a [`Driver`].
@@ -146,4 +169,10 @@ pub trait Machine: Send + Debug {
 
     /// Stops the machine immediately, without a guest shutdown.
     async fn kill(&mut self) -> Result<MachineExit, DriverError>;
+
+    /// Pauses the machine and writes its memory and device state to the
+    /// new directory `dir`. The machine stays paused.
+    async fn snapshot(&mut self, _dir: &Path) -> Result<(), DriverError> {
+        Err(DriverError::Unsupported("snapshots"))
+    }
 }

@@ -29,6 +29,12 @@ mod file {
     pub(super) const VSOCK_SOCKET: &str = "vsock.sock";
     pub(super) const CONSOLE_LOG: &str = "console.log";
     pub(super) const VMM_LOG: &str = "vmm.log";
+    /// The snapshot a restored VM starts from, adapted to its devices.
+    pub(super) const RESTORE_DIR: &str = "restore";
+    /// Files of a Cloud Hypervisor snapshot.
+    pub(super) const SNAPSHOT_CONFIG: &str = "config.json";
+    pub(super) const SNAPSHOT_STATE: &str = "state.json";
+    pub(super) const SNAPSHOT_MEMORY: &str = "memory-ranges";
 
     /// Socket of the virtiofsd serving the `index`th share.
     pub(super) fn share_socket(index: usize) -> String {
@@ -43,6 +49,9 @@ mod file {
 
 /// How long a virtiofsd may take to create its socket.
 const SHARE_START_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an API request may take; a snapshot writes all guest memory.
+#[cfg(unix)]
+const API_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Kernel parameters this driver adds to every boot.
 const KERNEL_PARAMS: &[&str] = &["console=ttyS0", "quiet", "panic=-1"];
@@ -204,6 +213,53 @@ impl Driver for CloudHypervisor {
         let helpers = self.start_shares(&spec).await?;
         tracing::debug!(binary = %self.binary.display(), ?args, "starting cloud-hypervisor");
 
+        self.spawn(&spec, args, vmm_log, helpers)
+    }
+
+    fn can_snapshot(&self) -> bool {
+        cfg!(target_os = "linux")
+    }
+
+    async fn restore(
+        &self,
+        spec: LaunchSpec,
+        snapshot: &Path,
+    ) -> Result<Box<dyn Machine>, DriverError> {
+        if !spec.shares.is_empty() {
+            return Err(DriverError::InvalidSpec(
+                "a VM with shared folders cannot start from a snapshot".to_owned(),
+            ));
+        }
+        tokio::fs::create_dir_all(&spec.state_dir).await?;
+        tokio::fs::create_dir_all(&spec.log_dir).await?;
+        let restore_dir = spec.state_dir.join(file::RESTORE_DIR);
+        prepare_restore(&spec, snapshot, &restore_dir)?;
+        let vmm_log = File::create(spec.log_dir.join(file::VMM_LOG))?;
+        let mut source = OsString::from("source_url=file://");
+        source.push(&restore_dir);
+        // Copy-on-write: the memory file is mapped privately, pages load on
+        // first touch, and VMs from one snapshot share what they do not
+        // change (ADR 0004).
+        source.push(",memory_restore_mode=copyonwrite,resume=true");
+        let args = vec![
+            "--api-socket".into(),
+            key_path("path", &spec.state_dir.join(file::API_SOCKET)),
+            "--restore".into(),
+            source,
+        ];
+        tracing::debug!(binary = %self.binary.display(), ?args, "restoring cloud-hypervisor");
+        self.spawn(&spec, args, vmm_log, Vec::new())
+    }
+}
+
+impl CloudHypervisor {
+    fn spawn(
+        &self,
+        spec: &LaunchSpec,
+        args: Vec<OsString>,
+        vmm_log: File,
+        helpers: Vec<Child>,
+    ) -> Result<Box<dyn Machine>, DriverError> {
         let mut command = Command::new(&self.binary);
         command
             .args(&args)
@@ -227,9 +283,148 @@ impl Driver for CloudHypervisor {
                 socket: spec.state_dir.join(file::VSOCK_SOCKET),
                 port: VSOCK_PORT,
             },
+            api_socket: spec.state_dir.join(file::API_SOCKET),
             console_log: spec.log_dir.join(file::CONSOLE_LOG),
             vmm_log: spec.log_dir.join(file::VMM_LOG),
         }))
+    }
+}
+
+/// Writes, in `dir`, the snapshot in `snapshot` with the devices of `spec`:
+/// its disks, network socket, vsock socket and console log. The memory and
+/// device state stay where they are, linked.
+fn prepare_restore(spec: &LaunchSpec, snapshot: &Path, dir: &Path) -> Result<(), DriverError> {
+    use serde_json::Value;
+
+    let invalid = |message: String| DriverError::InvalidSpec(message);
+    let text = std::fs::read_to_string(snapshot.join(file::SNAPSHOT_CONFIG))?;
+    let mut config: Value = serde_json::from_str(&text)
+        .map_err(|err| invalid(format!("the snapshot's configuration: {err}")))?;
+    let utf8 = |path: &Path| -> Result<Value, DriverError> {
+        path.to_str()
+            .map(|text| Value::String(text.to_owned()))
+            .ok_or_else(|| invalid(format!("{} is not UTF-8", path.display())))
+    };
+
+    let disks = config
+        .get_mut("disks")
+        .and_then(Value::as_array_mut)
+        .map_or(&mut [][..], Vec::as_mut_slice);
+    if disks.len() != spec.disks.len() {
+        return Err(invalid(format!(
+            "the snapshot has {} disks, the VM {}",
+            disks.len(),
+            spec.disks.len()
+        )));
+    }
+    for (entry, disk) in disks.iter_mut().zip(&spec.disks) {
+        entry["path"] = utf8(&disk.path)?;
+    }
+
+    let has_net = config
+        .get("net")
+        .and_then(Value::as_array)
+        .is_some_and(|net| !net.is_empty());
+    match (&spec.network, has_net) {
+        (None, false) => {}
+        (Some(NetworkAttachment::VhostUser { socket }), true) => {
+            config["net"][0]["vhost_socket"] = utf8(socket)?;
+        }
+        _ => {
+            return Err(invalid(
+                "the snapshot's network device differs from the VM's".to_owned(),
+            ));
+        }
+    }
+    if config
+        .get("fs")
+        .and_then(Value::as_array)
+        .is_some_and(|fs| !fs.is_empty())
+    {
+        return Err(invalid("the snapshot has shared folders".to_owned()));
+    }
+    config["vsock"]["socket"] = utf8(&spec.state_dir.join(file::VSOCK_SOCKET))?;
+    config["serial"]["file"] = utf8(&spec.log_dir.join(file::CONSOLE_LOG))?;
+
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    std::fs::create_dir_all(dir)?;
+    let text = serde_json::to_string(&config)
+        .map_err(|err| invalid(format!("the snapshot's configuration: {err}")))?;
+    std::fs::write(dir.join(file::SNAPSHOT_CONFIG), text)?;
+    for name in [file::SNAPSHOT_STATE, file::SNAPSHOT_MEMORY] {
+        link(&snapshot.join(name), &dir.join(name))?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(not(unix))]
+fn link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::fs::copy(target, link).map(|_| ())
+}
+
+/// Cloud Hypervisor only runs on Linux; there is no API to reach elsewhere.
+#[cfg(not(unix))]
+async fn api(_socket: &Path, _endpoint: &str, _body: Option<&str>) -> Result<(), DriverError> {
+    Err(DriverError::Unsupported("the cloud-hypervisor API"))
+}
+
+/// One request to Cloud Hypervisor's REST API on `socket`: `PUT
+/// /api/v1/ENDPOINT`. Succeeds on a 2xx answer.
+#[cfg(unix)]
+async fn api(socket: &Path, endpoint: &str, body: Option<&str>) -> Result<(), DriverError> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let exchange = async {
+        let mut stream = tokio::net::UnixStream::connect(socket).await?;
+        let body = body.unwrap_or("");
+        let request = format!(
+            "PUT /api/v1/{endpoint} HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await?;
+        let mut reader = BufReader::new(stream);
+        let mut status = String::new();
+        reader.read_line(&mut status).await?;
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).await? == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut answer = vec![0; length.min(64 * 1024)];
+        reader.read_exact(&mut answer).await?;
+        Ok::<_, std::io::Error>((status, String::from_utf8_lossy(&answer).into_owned()))
+    };
+    let (status, answer) = tokio::time::timeout(API_TIMEOUT, exchange)
+        .await
+        .map_err(|_| DriverError::Refused(format!("{endpoint}: no answer")))??;
+    let code: u16 = status
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    if (200..300).contains(&code) {
+        Ok(())
+    } else {
+        Err(DriverError::Refused(format!(
+            "{endpoint}: {} {}",
+            status.trim(),
+            answer.trim()
+        )))
     }
 }
 
@@ -386,6 +581,7 @@ struct ChvMachine {
     /// virtiofsd processes; killed when the machine is dropped.
     helpers: Vec<Child>,
     endpoint: AgentEndpoint,
+    api_socket: PathBuf,
     console_log: PathBuf,
     vmm_log: PathBuf,
 }
@@ -418,6 +614,16 @@ impl Machine for ChvMachine {
     async fn kill(&mut self) -> Result<MachineExit, DriverError> {
         self.child.start_kill()?;
         self.wait().await
+    }
+
+    async fn snapshot(&mut self, dir: &Path) -> Result<(), DriverError> {
+        api(&self.api_socket, "vm.pause", None).await?;
+        tokio::fs::create_dir_all(dir).await?;
+        let target = dir
+            .to_str()
+            .ok_or_else(|| DriverError::InvalidSpec(format!("{} is not UTF-8", dir.display())))?;
+        let body = serde_json::json!({ "destination_url": format!("file://{target}") }).to_string();
+        api(&self.api_socket, "vm.snapshot", Some(&body)).await
     }
 }
 

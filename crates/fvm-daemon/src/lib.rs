@@ -15,6 +15,7 @@ mod record;
 mod service;
 mod snapshots;
 mod store;
+mod templates;
 mod tunnels;
 
 use std::fs::{self, File};

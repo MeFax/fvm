@@ -24,6 +24,10 @@ pub(crate) struct Config {
     /// `ghcr.io/someone/fvm`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) sources: BTreeMap<String, String>,
+    /// Start VMs from memory snapshots of identical ones (Linux); unset is
+    /// on. The daemon reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) templates: Option<bool>,
 }
 
 /// The account interactive shells use.
@@ -40,11 +44,18 @@ pub(crate) enum Login {
 }
 
 /// What `fvm config` can show and change.
-pub(crate) const KEYS: [(&str, &str); 1] = [(
-    "login",
-    "root or user: who `fvm shell` logs in as; user is an account named after you, \
-     with password-free sudo where the image has sudo or doas",
-)];
+pub(crate) const KEYS: [(&str, &str); 2] = [
+    (
+        "login",
+        "root or user: who `fvm shell` logs in as; user is an account named after you, \
+         with password-free sudo where the image has sudo or doas",
+    ),
+    (
+        "templates",
+        "on or off: start VMs from a memory snapshot of an identical VM, made after the \
+         first boot (Linux); off also deletes those snapshots",
+    ),
+];
 
 impl Config {
     fn path(paths: &Paths) -> PathBuf {
@@ -83,6 +94,12 @@ impl Config {
                 Login::User => "user",
             }
             .to_owned()),
+            "templates" => Ok(if self.templates.unwrap_or(true) {
+                "on"
+            } else {
+                "off"
+            }
+            .to_owned()),
             _ => Err(unknown(key)),
         }
     }
@@ -102,6 +119,18 @@ impl Config {
                 };
                 Ok(())
             }
+            "templates" => {
+                self.templates = Some(match value {
+                    "on" | "true" => true,
+                    "off" | "false" => false,
+                    _ => {
+                        return Err(CliError::InvalidArgs(format!(
+                            "templates is `on` or `off`, not `{value}`"
+                        )));
+                    }
+                });
+                Ok(())
+            }
             _ => Err(unknown(key)),
         }
     }
@@ -111,6 +140,7 @@ impl Config {
         let defaults = Self::default();
         match key {
             "login" => self.login = defaults.login,
+            "templates" => self.templates = defaults.templates,
             _ => return Err(unknown(key)),
         }
         Ok(())
@@ -197,5 +227,18 @@ mod tests {
         assert_eq!(back.login, Login::Root);
         config.unset("login").expect("known");
         assert_eq!(config.login, Login::Root);
+    }
+
+    #[test]
+    fn templates_are_on_until_turned_off() {
+        let mut config = Config::default();
+        assert_eq!(config.get("templates").expect("known"), "on");
+        config.set("templates", "off").expect("valid");
+        // The daemon reads this key as a JSON boolean.
+        let json = serde_json::to_string(&config).expect("serialize");
+        assert_eq!(json, r#"{"login":"root","templates":false}"#);
+        assert!(config.set("templates", "maybe").is_err());
+        config.unset("templates").expect("known");
+        assert_eq!(config.get("templates").expect("known"), "on");
     }
 }

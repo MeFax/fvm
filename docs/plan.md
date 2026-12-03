@@ -515,7 +515,7 @@ fvm/
 - [x] snapshot / restore / fork (kimlik hijyeniyle), `fvm net capture`
 
 ### Faz 3: Hız ve konfor
-- [ ] Şablondan anında açılış (snapshot havuzu)
+- [x] Şablondan anında açılış (Linux, ADR 0004): ilk soğuk açılışta arka planda bellek şablonu, sonraki VM'ler copy-on-write geri yüklemeyle 36-49 ms. Windows'ta henüz yok (Hyper-V kayıtlı durumu yükseltilmiş broker gerektirir)
 - [x] Paylaşılan klasörler, `--ttl`, `--idle-stop`, `--restart`
 - [x] `fvm events`, kancalar, `fvm ssh-config`, `fvm attach`
 

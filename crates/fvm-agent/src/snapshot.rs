@@ -1,5 +1,6 @@
 //! Helping the host copy a VM: freezing the writable file system while its
-//! disk is copied, and giving a fork an identity of its own.
+//! disk is copied, and giving a fork, or a VM restored from a template, an
+//! identity of its own.
 
 use std::fs;
 use std::io::{self, Read};
@@ -58,6 +59,113 @@ fn fs_ioctl(request: libc::Ioctl) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// A VM restored from a template wakes up as the template: its clock, its
+/// random state, its hostname and machine id. Takes this VM's.
+pub(crate) fn restored(hostname: &str, unix_nanos: i64, entropy: &[u8]) {
+    if let Err(err) = set_clock(unix_nanos) {
+        eprintln!("fvm-agent: cannot set the clock: {err}");
+    }
+    if let Err(err) = reseed(entropy) {
+        eprintln!("fvm-agent: cannot reseed the random number generator: {err}");
+    }
+    rename_host(hostname);
+    reidentify();
+    crate::net::announce_again();
+    crate::files::remember_own_files(crate::init::OWN_FILES);
+}
+
+fn set_clock(unix_nanos: i64) -> io::Result<()> {
+    let time = libc::timespec {
+        tv_sec: unix_nanos.div_euclid(1_000_000_000),
+        tv_nsec: unix_nanos.rem_euclid(1_000_000_000),
+    };
+    // SAFETY: a valid timespec for CLOCK_REALTIME.
+    if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &time) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Mixes the host's bytes into the input pool, crediting them, and makes
+/// the kernel draw new keys from it at once: two VMs restored from one
+/// template must not produce the same "random" numbers.
+fn reseed(entropy: &[u8]) -> io::Result<()> {
+    // From <linux/random.h>.
+    const RNDADDENTROPY: libc::Ioctl = 0x4008_5203;
+    const RNDRESEEDCRNG: libc::Ioctl = 0x5207;
+    let random = fs::OpenOptions::new().write(true).open("/dev/urandom")?;
+    let bytes = &entropy[..entropy.len().min(512)];
+    let len = i32::try_from(bytes.len()).unwrap_or(0);
+    // struct rand_pool_info { int entropy_count; int buf_size; __u32 buf[]; }
+    let mut info = Vec::with_capacity(8 + bytes.len() + 3);
+    info.extend_from_slice(&(len * 8).to_ne_bytes());
+    info.extend_from_slice(&len.to_ne_bytes());
+    info.extend_from_slice(bytes);
+    info.resize(info.len().next_multiple_of(4), 0);
+    let mut words: Vec<u32> = info
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| u32::from_ne_bytes(*chunk))
+        .collect();
+    // SAFETY: the buffer holds a rand_pool_info header and `len` bytes;
+    // RNDRESEEDCRNG takes no argument.
+    unsafe {
+        if libc::ioctl(random.as_raw_fd(), RNDADDENTROPY, words.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if libc::ioctl(random.as_raw_fd(), RNDRESEEDCRNG) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// The template's hostname, in the kernel and in `/etc/hostname` and
+/// `/etc/hosts`, becomes `hostname`.
+fn rename_host(hostname: &str) {
+    let old = rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .into_owned();
+    if let Err(err) = rustix::system::sethostname(hostname.as_bytes()) {
+        eprintln!("fvm-agent: cannot set hostname: {err}");
+        return;
+    }
+    let _ = fs::write(
+        "/etc/hostname",
+        format!(
+            "{hostname}
+"
+        ),
+    );
+    let hosts = fs::read_to_string("/etc/hosts").unwrap_or_default();
+    let renamed: String = hosts
+        .lines()
+        .map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words.len() > 1 && words[1..].contains(&old.as_str()) {
+                let names: Vec<&str> = words[1..]
+                    .iter()
+                    .map(|word| if *word == old { hostname } else { word })
+                    .collect();
+                format!(
+                    "{}	{}
+",
+                    words[0],
+                    names.join(" ")
+                )
+            } else {
+                format!(
+                    "{line}
+"
+                )
+            }
+        })
+        .collect();
+    let _ = fs::write("/etc/hosts", renamed);
 }
 
 /// Gives a fork its own machine id and SSH host keys, which it would

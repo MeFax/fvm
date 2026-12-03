@@ -30,6 +30,7 @@ fvm-windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fvm-driver-chv.workspace = true
+libc.workspace = true
 
 [lints]
 workspace = true

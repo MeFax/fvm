@@ -1,6 +1,6 @@
 # 0004: Snapshot and restore with copy-on-write memory
 
-- Status: accepted (measurement); implementation in a later phase
+- Status: accepted; templates implemented 2026-12-03 (see "Templates")
 - Date: 2026-12-02
 
 ## Context
@@ -52,3 +52,37 @@ The agent's vsock listener survives restore; the host connects immediately.
   restore path may need to start passt first and reconnect.
 - Snapshots are tied to the Cloud Hypervisor version that wrote them;
   templates must be rebuilt when the pinned VMM changes.
+
+## Templates (2026-12-03)
+
+Implemented as templates that VMs start from, in `crates/fvm-daemon/src/templates.rs`:
+
+- The first cold boot of a kind of VM (image disk, CPUs, memory, network
+  device or none, blank disk size; plus the kernel, initramfs and VMM
+  binaries) makes its template in the background: a hidden VM boots, its
+  agent answers, 200 ms pass, then `vm.pause` and `vm.snapshot`. Runs of zero
+  pages in `memory-ranges` are punched out (memory that is not shared is
+  written whole), so a template takes about 80 MB on disk.
+- Later VMs of that kind restore it with `copyonwrite`: the driver writes a
+  per-VM `config.json` with the VM's disks, passt socket, vsock socket and
+  console log, and links `state.json` and `memory-ranges`. A detached VM's
+  blank disk is replaced by the template's copy, which matches the
+  snapshot's page cache and journal.
+- The vhost-user question from the follow-ups: restoring `copyonwrite` with
+  passt attached works. A fresh passt takes the restored VMM, the guest
+  answers TCP through it, and the template's memory file stays unchanged
+  (same SHA-256 after a restored guest ran and used the network).
+- Identity: the agent's new `Restored` call sets the clock from the host,
+  credits 64 random bytes from the host and forces a CRNG reseed
+  (`RNDADDENTROPY`, `RNDRESEEDCRNG`), renames the host in the kernel,
+  `/etc/hostname` and `/etc/hosts`, makes a new machine id and announces the
+  guest to the new passt. Six VMs restored at once from one template drew
+  six different random sequences.
+- Not from templates: shared folders (virtiofsd is not in the snapshot),
+  bridged VMs (their TAP device is claimed per VM), forks, and any boot of a
+  disk that has booted before. A template that fails to restore is deleted,
+  the VM boots, and a new template is made.
+- Measured (WSL2, nested KVM, medians of 31): agent ready 36 ms instead of
+  115 ms with `--net none`, 49 ms instead of 194 ms with `nat`.
+- Windows: Hyper-V has saved states, but making and restoring them goes
+  through the elevated broker; not done yet.
