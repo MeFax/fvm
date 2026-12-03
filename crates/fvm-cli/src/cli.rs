@@ -67,6 +67,9 @@ pub(crate) enum Command {
     Setup,
     /// Check that this host can run VMs, and say how to fix what is missing.
     Doctor,
+    /// Show or change settings, e.g. `fvm config set login user`.
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// Manage the background daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -185,10 +188,15 @@ pub(crate) struct ShellArgs {
     /// VM name or id.
     pub(crate) vm: String,
 
-    /// Log in as this account instead of root: NAME, UID, NAME:GROUP or
-    /// UID:GID, as the VM's /etc/passwd and /etc/group know them.
+    /// Log in as this account: NAME, UID, NAME:GROUP or UID:GID, as the
+    /// VM's /etc/passwd and /etc/group know them. Default: the `login`
+    /// setting (`fvm config`), root unless changed.
     #[arg(short, long, value_name = "USER[:GROUP]")]
     pub(crate) user: Option<String>,
+
+    /// Log in as root, whatever the `login` setting says.
+    #[arg(long, conflicts_with = "user")]
+    pub(crate) root: bool,
 }
 
 #[derive(Debug, Args)]
@@ -288,6 +296,29 @@ pub(crate) struct UpdateArgs {
     /// Reinstall even when this version is the one installed.
     #[arg(long)]
     pub(crate) force: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ConfigCommand {
+    /// Show every setting and its value.
+    List,
+    /// Show one setting.
+    Get {
+        /// Setting name, e.g. `login`.
+        key: String,
+    },
+    /// Change a setting.
+    Set {
+        /// Setting name, e.g. `login`.
+        key: String,
+        /// New value, e.g. `user`.
+        value: String,
+    },
+    /// Put a setting back to its default.
+    Unset {
+        /// Setting name.
+        key: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

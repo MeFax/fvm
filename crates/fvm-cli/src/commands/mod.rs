@@ -1,5 +1,6 @@
 //! One module per subcommand.
 
+mod config;
 mod cp;
 mod daemon;
 mod diff;
@@ -40,6 +41,7 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Rmi(args) => images::remove(args, json),
         Command::Setup => setup::setup(json).await,
         Command::Doctor => setup::doctor(json).await,
+        Command::Config(command) => config::config(command, json),
         Command::Daemon(command) => daemon::daemon(command, json).await,
         #[cfg(windows)]
         Command::Service(command) => service::service(command, json),

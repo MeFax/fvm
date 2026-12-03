@@ -21,6 +21,8 @@ pub mod capability {
     pub const FILES_COPY: &str = "files.copy";
     /// `Exec` runs as the account named in `ExecStart.user`.
     pub const EXEC_USER: &str = "exec.user";
+    /// `EnsureAccount` creates personal accounts.
+    pub const ACCOUNT_ENSURE: &str = "account.ensure";
 }
 
 /// vsock port where the agent takes the host's network frames when the VM

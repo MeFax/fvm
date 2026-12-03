@@ -8,8 +8,9 @@ use fvm_core::agent::{PROTOCOL_VERSION, VSOCK_PORT, capability};
 use fvm_core::brand;
 use fvm_proto::agent::v1::agent_server::{Agent, AgentServer};
 use fvm_proto::agent::v1::{
-    Chunk, CopyInRequest, CopyInResponse, CopyOutRequest, DiffEntry, DiffRequest, ExecRequest,
-    HelloRequest, HelloResponse, ShutdownRequest, ShutdownResponse, copy_in_request,
+    Chunk, CopyInRequest, CopyInResponse, CopyOutRequest, DiffEntry, DiffRequest,
+    EnsureAccountRequest, EnsureAccountResponse, ExecRequest, HelloRequest, HelloResponse,
+    ShutdownRequest, ShutdownResponse, copy_in_request,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -94,6 +95,7 @@ impl Agent for AgentService {
             capability::EXEC_SIGNAL,
             capability::EXEC_USER,
             capability::FILES_COPY,
+            capability::ACCOUNT_ENSURE,
         ];
         if Path::new("/run/fvm/rw/upper").is_dir() {
             capabilities.push(capability::ROOT_OVERLAY);
@@ -194,6 +196,30 @@ impl Agent for AgentService {
         let entries = unpacked?;
         pumped?;
         Ok(Response::new(CopyInResponse { entries }))
+    }
+
+    async fn ensure_account(
+        &self,
+        request: Request<EnsureAccountRequest>,
+    ) -> Result<Response<EnsureAccountResponse>, Status> {
+        let name = request.into_inner().name;
+        if !crate::people::valid_name(&name) {
+            return Err(Status::invalid_argument(format!(
+                "`{name}` is not a valid account name"
+            )));
+        }
+        let ensured =
+            tokio::task::spawn_blocking(move || crate::people::ensure(Path::new("/"), &name))
+                .await
+                .map_err(|err| Status::internal(err.to_string()))?
+                .map_err(|err| Status::internal(format!("cannot create the account: {err}")))?;
+        if ensured.created {
+            tracing::info!(elevation = ensured.elevation, "created a personal account");
+        }
+        Ok(Response::new(EnsureAccountResponse {
+            created: ensured.created,
+            elevation: ensured.elevation.to_owned(),
+        }))
     }
 }
 

@@ -17,7 +17,7 @@ use crate::commands::exec::exec_options;
 use crate::commands::{connect, parse_labels};
 use crate::error::CliError;
 use crate::output::{self, VmView};
-use crate::session;
+use crate::session::{self, ExecOptions};
 
 /// Persistent disk of a detached VM when `--disk` is not given.
 const DEFAULT_DETACHED_DISK: ByteSize = ByteSize::from_mib(8 * 1024);
@@ -62,7 +62,19 @@ pub(crate) async fn run(args: RunArgs, json: bool) -> Result<ExitCode, CliError>
     timings.agent_ready(vm.boot_ms);
 
     let outcome = match client::agent(&vm).await {
-        Ok(mut agent) => session::exec(&mut agent, options).await,
+        Ok(mut agent) => {
+            // Without a command this is a login, like `fvm shell`.
+            let user = if args.command.is_empty() {
+                crate::commands::exec::login_account(&mut agent, &vm.name, options.user, false)
+                    .await
+            } else {
+                Ok(options.user)
+            };
+            match user {
+                Ok(user) => session::exec(&mut agent, ExecOptions { user, ..options }).await,
+                Err(err) => Err(err),
+            }
+        }
         Err(err) => Err(err),
     };
     timings.command_done();

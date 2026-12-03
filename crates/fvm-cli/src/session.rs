@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use fvm_core::agent::capability;
 use fvm_proto::agent::v1::agent_client::AgentClient;
 use fvm_proto::agent::v1::{
-    ExecEvent, ExecRequest, ExecStart, Exited, HelloRequest, StdinClose, TerminalSize,
-    exec_event::Event, exec_request::Msg, exited,
+    EnsureAccountRequest, EnsureAccountResponse, ExecEvent, ExecRequest, ExecStart, Exited,
+    HelloRequest, StdinClose, TerminalSize, exec_event::Event, exec_request::Msg, exited,
 };
 use fvm_term::{RawMode, Resizes, TermSize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -118,6 +118,21 @@ pub(crate) async fn exec(
 
 /// Fails unless the agent reports `capability`. Agents ignore fields they do
 /// not know, so a request relying on a new field must check first.
+/// Creates the personal account `name` in the guest unless it exists.
+pub(crate) async fn ensure_account(
+    agent: &mut AgentClient<Channel>,
+    name: &str,
+) -> Result<EnsureAccountResponse, CliError> {
+    require(agent, capability::ACCOUNT_ENSURE).await?;
+    Ok(agent
+        .ensure_account(EnsureAccountRequest {
+            name: name.to_owned(),
+        })
+        .await
+        .map_err(CliError::agent("create your account"))?
+        .into_inner())
+}
+
 async fn require(
     agent: &mut AgentClient<Channel>,
     capability: &'static str,

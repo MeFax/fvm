@@ -3,11 +3,13 @@
 use std::collections::HashMap;
 use std::process::ExitCode;
 
+use fvm_core::paths::Paths;
 use fvm_proto::daemon::v1::VmRef;
 
 use crate::cli::{ExecArgs, ExecOptionsArgs, ShellArgs};
 use crate::client;
 use crate::commands::connect;
+use crate::config::{self, Config, Login};
 use crate::error::CliError;
 use crate::session::{self, ExecOptions};
 
@@ -19,23 +21,59 @@ pub(crate) async fn exec(args: ExecArgs) -> Result<ExitCode, CliError> {
 pub(crate) async fn shell(args: ShellArgs) -> Result<ExitCode, CliError> {
     let options = ExecOptions {
         tty: fvm_term::is_interactive(),
-        user: args.user,
         ..exec_options(&ExecOptionsArgs::default(), Vec::new())?
     };
-    run_in(&args.vm, options).await
+    let mut agent = agent_of(&args.vm).await?;
+    let user = login_account(&mut agent, &args.vm, args.user, args.root).await?;
+    session::exec(&mut agent, ExecOptions { user, ..options })
+        .await
+        .map(session::GuestExit::exit_code)
 }
 
 async fn run_in(vm: &str, options: ExecOptions) -> Result<ExitCode, CliError> {
+    let mut agent = agent_of(vm).await?;
+    session::exec(&mut agent, options)
+        .await
+        .map(session::GuestExit::exit_code)
+}
+
+async fn agent_of(vm: &str) -> Result<client::Agent, CliError> {
     let mut daemon = connect().await?;
     let vm = daemon
         .get_vm(VmRef { vm: vm.to_owned() })
         .await
         .map_err(CliError::daemon("find the VM"))?
         .into_inner();
-    let mut agent = client::agent(&vm).await?;
-    session::exec(&mut agent, options)
-        .await
-        .map(session::GuestExit::exit_code)
+    client::agent(&vm).await
+}
+
+/// The account an interactive login uses: `user` when given, root with
+/// `root`, else the `login` setting. A personal account is created on
+/// first use.
+pub(crate) async fn login_account(
+    agent: &mut client::Agent,
+    vm: &str,
+    user: Option<String>,
+    root: bool,
+) -> Result<Option<String>, CliError> {
+    if user.is_some() || root {
+        return Ok(user);
+    }
+    if Config::load(&Paths::discover()?)?.login == Login::Root {
+        return Ok(None);
+    }
+    let name = config::personal_account();
+    let ensured = session::ensure_account(agent, &name).await?;
+    if ensured.created {
+        match ensured.elevation.as_str() {
+            "" => eprintln!(
+                "created your account `{name}`; this VM has neither sudo nor doas, \
+                 so `fvm shell --root {vm}` is the way to root"
+            ),
+            tool => eprintln!("created your account `{name}`, with password-free {tool}"),
+        }
+    }
+    Ok(Some(name))
 }
 
 /// Builds exec options: terminal choice, environment, working directory.

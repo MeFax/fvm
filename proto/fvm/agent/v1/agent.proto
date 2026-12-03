@@ -34,6 +34,26 @@ service Agent {
   // a directory or ends in `/`, as it otherwise. The first request carries
   // `destination`; the following ones carry the archive bytes.
   rpc CopyIn(stream CopyInRequest) returns (CopyInResponse);
+
+  // Makes sure a personal account exists: created with a home directory
+  // from /etc/skel, in the administrators' groups, and allowed to become
+  // root without a password through sudo or doas when the image has them.
+  // Repeating it only refreshes the sudo or doas rule.
+  rpc EnsureAccount(EnsureAccountRequest) returns (EnsureAccountResponse);
+}
+
+message EnsureAccountRequest {
+  // Account name: lower-case letters, digits, `_` and `-`, at most 32
+  // characters, not starting with a digit or `-`.
+  string name = 1;
+}
+
+message EnsureAccountResponse {
+  // Whether this call created the account.
+  bool created = 1;
+  // How the account becomes root: "sudo", "doas", or empty when the image
+  // has neither.
+  string elevation = 2;
 }
 
 message DiffRequest {}
