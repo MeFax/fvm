@@ -202,6 +202,56 @@ impl Drop for SecurityAttributes {
     }
 }
 
+/// Lets only the current user and SYSTEM open `path`: a protected access
+/// list replaces whatever the file inherited from its directory. Tools such
+/// as OpenSSH refuse configuration files others could change.
+pub fn make_private(path: &std::path::Path) -> io::Result<()> {
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
+        PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let descriptor = SecurityAttributes::from_sddl(&format!(
+        "D:P(A;;FA;;;{})(A;;FA;;;SY)",
+        current_user_sid()?
+    ))?;
+    let mut present = 0;
+    let mut defaulted = 0;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    // SAFETY: the descriptor is valid while `descriptor` lives; the outputs
+    // are plain locals.
+    let ok = unsafe {
+        GetSecurityDescriptorDacl(
+            descriptor.descriptor,
+            &mut present,
+            &mut dacl,
+            &mut defaulted,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error());
+    }
+    let name = crate::wide(&path.to_string_lossy());
+    // SAFETY: NUL-terminated path; `dacl` points into `descriptor`, which
+    // outlives the call.
+    let status = unsafe {
+        SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl,
+            ptr::null(),
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    Ok(())
+}
+
 /// Copies a NUL-terminated UTF-16 string allocated with `LocalAlloc` and
 /// frees it.
 ///

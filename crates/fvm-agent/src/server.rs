@@ -10,7 +10,7 @@ use fvm_proto::agent::v1::agent_server::{Agent, AgentServer};
 use fvm_proto::agent::v1::{
     ActivityRequest, ActivityResponse, Chunk, CopyInRequest, CopyInResponse, CopyOutRequest,
     DiffEntry, DiffRequest, EnsureAccountRequest, EnsureAccountResponse, ExecRequest, HelloRequest,
-    HelloResponse, ShutdownRequest, ShutdownResponse, copy_in_request,
+    HelloResponse, ShutdownRequest, ShutdownResponse, TunnelRequest, copy_in_request,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -98,6 +98,7 @@ impl Agent for AgentService {
             capability::FILES_COPY,
             capability::ACCOUNT_ENSURE,
             capability::ACTIVITY,
+            capability::TUNNEL,
         ];
         if Path::new("/run/fvm/rw/upper").is_dir() {
             capabilities.push(capability::ROOT_OVERLAY);
@@ -198,6 +199,17 @@ impl Agent for AgentService {
         let entries = unpacked?;
         pumped?;
         Ok(Response::new(CopyInResponse { entries }))
+    }
+
+    type TunnelStream = crate::tunnel::DataStream;
+
+    async fn tunnel(
+        &self,
+        request: Request<Streaming<TunnelRequest>>,
+    ) -> Result<Response<Self::TunnelStream>, Status> {
+        crate::tunnel::open(request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn activity(

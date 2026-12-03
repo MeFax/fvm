@@ -13,6 +13,7 @@ mod manager;
 mod record;
 mod service;
 mod store;
+mod tunnels;
 
 use std::fs::{self, File};
 use std::path::Path;

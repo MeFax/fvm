@@ -133,6 +133,14 @@ pub(crate) async fn ensure_account(
         .into_inner())
 }
 
+/// Fails unless the agent reports `capability`.
+pub(crate) async fn require_capability(
+    agent: &mut AgentClient<Channel>,
+    capability: &'static str,
+) -> Result<(), CliError> {
+    require(agent, capability).await
+}
+
 async fn require(
     agent: &mut AgentClient<Channel>,
     capability: &'static str,

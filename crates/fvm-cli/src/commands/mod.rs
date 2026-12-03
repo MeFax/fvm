@@ -6,10 +6,12 @@ mod daemon;
 mod diff;
 mod exec;
 mod images;
+mod port;
 mod run;
 #[cfg(windows)]
 mod service;
 mod setup;
+mod ssh;
 mod update;
 mod vm;
 
@@ -29,6 +31,9 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Shell(args) => exec::shell(args).await,
         Command::Exec(args) => exec::exec(args).await,
         Command::Cp(args) => cp::cp(args, json).await,
+        Command::Port(args) => port::port(args, json).await,
+        Command::Connect(args) => port::connect_stdio(args).await,
+        Command::SshConfig(args) => ssh::ssh_config(args, json).await,
         Command::Ls(args) => vm::list(args, json).await,
         Command::Start(args) => vm::start(args, json).await,
         Command::Stop(args) => vm::stop(args, json).await,

@@ -33,6 +33,8 @@ mod pty;
 mod server;
 #[cfg(target_os = "linux")]
 mod tap;
+#[cfg(target_os = "linux")]
+mod tunnel;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

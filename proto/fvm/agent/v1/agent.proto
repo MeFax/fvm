@@ -43,6 +43,28 @@ service Agent {
 
   // How busy the guest is, so the host can stop idle VMs.
   rpc Activity(ActivityRequest) returns (ActivityResponse);
+
+  // Connects to a TCP port inside the guest and relays bytes both ways.
+  // The first request opens the connection; later ones carry data, and the
+  // end of the request stream closes the guest connection's write side. The
+  // response stream carries what the guest sends and ends when it closes.
+  rpc Tunnel(stream TunnelRequest) returns (stream TunnelData);
+}
+
+message TunnelRequest {
+  oneof msg {
+    TunnelOpen open = 1;
+    bytes data = 2;
+  }
+}
+
+message TunnelOpen {
+  // TCP port on the guest's loopback (IPv4, then IPv6).
+  uint32 port = 1;
+}
+
+message TunnelData {
+  bytes data = 1;
 }
 
 message ActivityRequest {}

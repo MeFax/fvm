@@ -28,6 +28,20 @@ service Daemon {
 
   // Stops the daemon after stopping every VM.
   rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+
+  // Forwards a TCP port on this machine's loopback to a port in the VM,
+  // through its agent: at once if the VM runs, and at every start after.
+  // Works without a guest network.
+  rpc AddPort(PortRequest) returns (Vm);
+  // Stops a forward AddPort made.
+  rpc RemovePort(PortRequest) returns (Vm);
+}
+
+message PortRequest {
+  string vm = 1;
+  uint32 host_port = 2;
+  // Ignored by RemovePort.
+  uint32 guest_port = 3;
 }
 
 message HelloRequest {
@@ -92,6 +106,9 @@ message VmSpec {
   // never. `fvm shell` and `fvm exec` start it again.
   uint64 idle_stop_seconds = 12;
   RestartPolicy restart = 13;
+  // TCP forwards through the agent (AddPort), unlike `ports`, which the
+  // network backend publishes.
+  repeated PortForward tunnels = 14;
 }
 
 enum RestartPolicy {

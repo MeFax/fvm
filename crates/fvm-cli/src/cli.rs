@@ -42,6 +42,14 @@ pub(crate) enum Command {
     /// Copy files between this machine and a VM: `fvm cp ./f vm:/tmp`,
     /// `fvm cp vm:/etc/hosts .`
     Cp(CpArgs),
+    /// List a VM's ports, or forward more to a running one:
+    /// `fvm port lab 8080:80`.
+    Port(PortArgs),
+    /// Connect stdin and stdout to a TCP port in a VM, e.g. as ssh's
+    /// ProxyCommand.
+    Connect(ConnectArgs),
+    /// Print ssh settings that reach VMs as NAME.fvm through fvm.
+    SshConfig(SshConfigArgs),
     /// List VMs.
     #[command(visible_alias = "ps")]
     Ls(LsArgs),
@@ -235,6 +243,40 @@ pub(crate) struct CpArgs {
     /// Destination: a local path or VM:PATH. An existing directory, or a
     /// path ending in `/`, receives the copy; any other path becomes it.
     pub(crate) destination: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PortArgs {
+    /// VM name or id.
+    pub(crate) vm: String,
+    /// Forward HOST:GUEST (TCP) through the VM's agent: now, and at every
+    /// start. Works without a guest network. Repeatable.
+    #[arg(value_name = "HOST:GUEST")]
+    pub(crate) forwards: Vec<String>,
+    /// Stop forwarding this host port. Repeatable.
+    #[arg(long = "rm", value_name = "HOST")]
+    pub(crate) remove: Vec<u16>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ConnectArgs {
+    /// VM name or id.
+    pub(crate) vm: String,
+    /// TCP port in the VM.
+    pub(crate) port: u16,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct SshConfigArgs {
+    /// VMs to configure; default: every VM that is kept when it stops.
+    pub(crate) vms: Vec<String>,
+    /// Write the settings to fvm's own file and include it from
+    /// ~/.ssh/config, so `ssh NAME.fvm` just works.
+    #[arg(long)]
+    pub(crate) install: bool,
+    /// Add your public keys from ~/.ssh to the login account in each VM.
+    #[arg(long)]
+    pub(crate) authorize: bool,
 }
 
 #[derive(Debug, Args)]

@@ -37,7 +37,8 @@ async fn run_in(vm: &str, options: ExecOptions) -> Result<ExitCode, CliError> {
         .map(session::GuestExit::exit_code)
 }
 
-async fn agent_of(vm: &str) -> Result<client::Agent, CliError> {
+/// The agent of `vm`, starting the VM first if it stopped for idling.
+pub(crate) async fn agent_of(vm: &str) -> Result<client::Agent, CliError> {
     let mut daemon = connect().await?;
     let mut vm = daemon
         .get_vm(VmRef { vm: vm.to_owned() })

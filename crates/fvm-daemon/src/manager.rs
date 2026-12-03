@@ -23,6 +23,7 @@ use crate::boot::{self, BootEnv, NetworkHandle, RW_DISK};
 use crate::error::DaemonError;
 use crate::record::{Live, Restart, Spec, State, VmRecord};
 use crate::store::{self, Store};
+use crate::tunnels::Tunnels;
 
 /// How long a guest may take to power off before it is killed.
 const POWER_OFF_TIMEOUT: Duration = Duration::from_secs(5);
@@ -88,6 +89,8 @@ struct RunHandle {
     live: Live,
     kill: Option<oneshot::Sender<()>>,
     stopped: watch::Receiver<bool>,
+    /// Forwards through the agent; closed when the VM stops.
+    tunnels: Tunnels,
 }
 
 impl Manager {
@@ -203,10 +206,17 @@ impl Manager {
         };
         let (kill_tx, kill_rx) = oneshot::channel();
         let (stopped_tx, stopped_rx) = watch::channel(false);
+        let mut tunnels = Tunnels::default();
+        for (host, guest) in state.record.spec.tunnel_ports() {
+            if let Err(err) = tunnels.add(host, guest, booted.endpoint.clone()).await {
+                tracing::warn!(vm = %state.record.name, host, %err, "cannot forward port");
+            }
+        }
         state.run = Some(RunHandle {
             live,
             kill: Some(kill_tx),
             stopped: stopped_rx,
+            tunnels,
         });
         state.record.state = State::Running;
         state.record.started_unix = now_unix();
@@ -295,6 +305,84 @@ impl Manager {
         self.forget(&state.record);
         tracing::info!(vm = %state.record.name, "removed");
         Ok(())
+    }
+
+    /// Forwards `host` on this machine to `guest` in the VM through its
+    /// agent: now if it runs, and at every start.
+    pub(crate) async fn add_port(
+        &self,
+        reference: &str,
+        host: u16,
+        guest: u16,
+    ) -> Result<api::Vm, DaemonError> {
+        if host == 0 || guest == 0 {
+            return Err(DaemonError::InvalidSpec("ports run from 1 to 65535".into()));
+        }
+        let slot = self.resolve(reference)?;
+        let mut state = slot.state.lock().await;
+        let published = state
+            .record
+            .spec
+            .port_forwards()
+            .iter()
+            .any(|port| port.host == host);
+        let forwarded = state
+            .record
+            .spec
+            .tunnel_ports()
+            .iter()
+            .any(|(port, _)| *port == host);
+        if published || forwarded {
+            return Err(DaemonError::InvalidSpec(format!(
+                "port {host} already leads into this VM"
+            )));
+        }
+        if let Some(run) = state.run.as_mut() {
+            let agent = run.live.agent.clone().ok_or_else(|| {
+                DaemonError::InvalidSpec("the VM's agent is not reachable".into())
+            })?;
+            run.tunnels.add(host, guest, agent).await.map_err(|err| {
+                DaemonError::InvalidSpec(format!("cannot listen on {host}: {err}"))
+            })?;
+        }
+        state.record.spec.tunnels.push(format!("{host}:{guest}"));
+        self.store.save(&state.record)?;
+        tracing::info!(vm = %state.record.name, host, guest, "port forwarded");
+        Ok(self.describe(&state.record, &live_of(&state)))
+    }
+
+    /// Ends a forward `add_port` made.
+    pub(crate) async fn remove_port(
+        &self,
+        reference: &str,
+        host: u16,
+    ) -> Result<api::Vm, DaemonError> {
+        let slot = self.resolve(reference)?;
+        let mut state = slot.state.lock().await;
+        let before = state.record.spec.tunnels.len();
+        state
+            .record
+            .spec
+            .tunnels
+            .retain(|tunnel| !tunnel.starts_with(&format!("{host}:")));
+        if state.record.spec.tunnels.len() == before {
+            let published = state
+                .record
+                .spec
+                .port_forwards()
+                .iter()
+                .any(|port| port.host == host);
+            return Err(DaemonError::InvalidSpec(if published {
+                format!("port {host} was published with -p when the VM was created and stays")
+            } else {
+                format!("port {host} is not forwarded")
+            }));
+        }
+        if let Some(run) = state.run.as_mut() {
+            run.tunnels.remove(host);
+        }
+        self.store.save(&state.record)?;
+        Ok(self.describe(&state.record, &live_of(&state)))
     }
 
     pub(crate) async fn get(&self, reference: &str) -> Result<api::Vm, DaemonError> {

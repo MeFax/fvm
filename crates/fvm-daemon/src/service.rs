@@ -5,7 +5,8 @@ use std::sync::Arc;
 use fvm_proto::daemon::v1::daemon_server::Daemon;
 use fvm_proto::daemon::v1::{
     CreateVmRequest, HelloRequest, HelloResponse, HoldEvent, ListVmsRequest, ListVmsResponse,
-    RemoveVmRequest, RemoveVmResponse, ShutdownRequest, ShutdownResponse, StopVmRequest, Vm, VmRef,
+    PortRequest, RemoveVmRequest, RemoveVmResponse, ShutdownRequest, ShutdownResponse,
+    StopVmRequest, Vm, VmRef,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
@@ -103,6 +104,25 @@ impl Daemon for DaemonService {
         Ok(Response::new(ReceiverStream::new(rx)))
     }
 
+    async fn add_port(&self, request: Request<PortRequest>) -> Result<Response<Vm>, Status> {
+        let request = request.into_inner();
+        let (host, guest) = ports(&request)?;
+        Ok(Response::new(
+            self.manager.add_port(&request.vm, host, guest).await?,
+        ))
+    }
+
+    async fn remove_port(&self, request: Request<PortRequest>) -> Result<Response<Vm>, Status> {
+        let request = request.into_inner();
+        let (host, _) = ports(&PortRequest {
+            guest_port: 1,
+            ..request.clone()
+        })?;
+        Ok(Response::new(
+            self.manager.remove_port(&request.vm, host).await?,
+        ))
+    }
+
     async fn shutdown(
         &self,
         _request: Request<ShutdownRequest>,
@@ -111,4 +131,15 @@ impl Daemon for DaemonService {
         let _ = self.shutdown.send(true);
         Ok(Response::new(ShutdownResponse {}))
     }
+}
+
+/// The request's ports, both in range.
+fn ports(request: &PortRequest) -> Result<(u16, u16), Status> {
+    let port = |value: u32| {
+        u16::try_from(value)
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or_else(|| Status::invalid_argument("ports run from 1 to 65535"))
+    };
+    Ok((port(request.host_port)?, port(request.guest_port)?))
 }

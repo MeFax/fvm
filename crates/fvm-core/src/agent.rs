@@ -25,6 +25,8 @@ pub mod capability {
     pub const ACCOUNT_ENSURE: &str = "account.ensure";
     /// `Activity` reports sessions and load.
     pub const ACTIVITY: &str = "activity";
+    /// `Tunnel` relays TCP connections to guest ports.
+    pub const TUNNEL: &str = "tunnel";
 }
 
 /// vsock port where the agent takes the host's network frames when the VM

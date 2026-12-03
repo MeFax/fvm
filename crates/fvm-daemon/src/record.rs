@@ -32,6 +32,9 @@ pub(crate) struct Spec {
     pub(crate) idle_stop_seconds: u64,
     #[serde(default)]
     pub(crate) restart: Restart,
+    /// TCP forwards through the agent, as `HOST:GUEST`.
+    #[serde(default)]
+    pub(crate) tunnels: Vec<String>,
 }
 
 /// When the daemon boots a VM again by itself.
@@ -180,7 +183,19 @@ impl Spec {
             ttl_seconds: spec.ttl_seconds,
             idle_stop_seconds: spec.idle_stop_seconds,
             restart,
+            tunnels: Vec::new(),
         })
+    }
+
+    /// The agent forwards, as (host, guest) ports.
+    pub(crate) fn tunnel_ports(&self) -> Vec<(u16, u16)> {
+        self.tunnels
+            .iter()
+            .filter_map(|tunnel| {
+                let (host, guest) = tunnel.split_once(':')?;
+                Some((host.parse().ok()?, guest.parse().ok()?))
+            })
+            .collect()
     }
 
     pub(crate) fn port_forwards(&self) -> Vec<PortForward> {
@@ -232,6 +247,15 @@ impl Spec {
                 Restart::Always => api::RestartPolicy::Always,
             }
             .into(),
+            tunnels: self
+                .tunnel_ports()
+                .into_iter()
+                .map(|(host, guest)| api::PortForward {
+                    protocol: api::Protocol::Tcp.into(),
+                    host_port: host.into(),
+                    guest_port: guest.into(),
+                })
+                .collect(),
         }
     }
 }
