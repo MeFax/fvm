@@ -56,6 +56,25 @@ service Daemon {
   // Streams a running VM's network frames: from the host's relay where the
   // daemon carries them (Windows), otherwise from inside the guest.
   rpc CaptureTraffic(VmRef) returns (stream TrafficFrame);
+
+  // Streams what happens to VMs from now on: created, starting, running,
+  // stopped, failed, removed, restarting, expired, idle, updated, port,
+  // snapshot, restored, forked.
+  rpc Events(EventsRequest) returns (stream Event);
+}
+
+message EventsRequest {
+  // Only this VM (name, id or id prefix); empty for all.
+  string vm = 1;
+}
+
+message Event {
+  string kind = 1;
+  string vm_id = 2;
+  string vm_name = 3;
+  uint64 unix_nanos = 4;
+  // More about it, e.g. why a VM stopped; may be empty.
+  string detail = 5;
 }
 
 message TrafficFrame {

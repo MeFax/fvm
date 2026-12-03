@@ -6,10 +6,10 @@ use fvm_proto::agent::v1::CaptureRequest;
 use fvm_proto::agent::v1::agent_client::AgentClient;
 use fvm_proto::daemon::v1::daemon_server::Daemon;
 use fvm_proto::daemon::v1::{
-    CreateVmRequest, ForkVmRequest, HelloRequest, HelloResponse, HoldEvent, ListSnapshotsResponse,
-    ListVmsRequest, ListVmsResponse, PortRequest, RemoveSnapshotResponse, RemoveVmRequest,
-    RemoveVmResponse, ShutdownRequest, ShutdownResponse, Snapshot, SnapshotRequest, StopVmRequest,
-    TrafficFrame, UpdateVmRequest, Vm, VmRef,
+    CreateVmRequest, Event, EventsRequest, ForkVmRequest, HelloRequest, HelloResponse, HoldEvent,
+    ListSnapshotsResponse, ListVmsRequest, ListVmsResponse, PortRequest, RemoveSnapshotResponse,
+    RemoveVmRequest, RemoveVmResponse, ShutdownRequest, ShutdownResponse, Snapshot,
+    SnapshotRequest, StopVmRequest, TrafficFrame, UpdateVmRequest, Vm, VmRef,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
@@ -102,6 +102,40 @@ impl Daemon for DaemonService {
             };
             if holder_left {
                 manager.release(&id).await;
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    type EventsStream = ReceiverStream<Result<Event, Status>>;
+
+    async fn events(
+        &self,
+        request: Request<EventsRequest>,
+    ) -> Result<Response<Self::EventsStream>, Status> {
+        let filter = request.into_inner().vm;
+        let mut events = self.manager.subscribe();
+        let mut shutdown = self.shutdown.subscribe();
+        let (tx, rx) = mpsc::channel(64);
+        tokio::spawn(async move {
+            loop {
+                let event = tokio::select! {
+                    event = events.recv() => event,
+                    () = crate::wait_until_true(&mut shutdown) => return,
+                };
+                match event {
+                    Ok(event) => {
+                        let wanted = filter.is_empty()
+                            || event.vm_name == filter
+                            || event.vm_id.starts_with(&filter);
+                        if wanted && tx.send(Ok(event)).await.is_err() {
+                            return;
+                        }
+                    }
+                    // A slow reader missed some; carry on.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
             }
         });
         Ok(Response::new(ReceiverStream::new(rx)))

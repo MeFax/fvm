@@ -8,7 +8,9 @@ use fvm_proto::daemon::v1::{
     self as api, ListVmsRequest, RemoveVmRequest, StopVmRequest, UpdateVmRequest, Vm, VmRef,
 };
 
-use crate::cli::{LsArgs, RestartArg, RmArgs, SetArgs, StopArgs, VmArg, VmsArgs};
+use crate::cli::{
+    EventsArgs, LogsArgs, LsArgs, RestartArg, RmArgs, SetArgs, StopArgs, VmArg, VmsArgs,
+};
 use crate::commands::{connect, parse_labels};
 use crate::error::CliError;
 use crate::output::{self, VmView};
@@ -124,8 +126,11 @@ pub(crate) async fn remove(args: RmArgs, json: bool) -> Result<ExitCode, CliErro
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) async fn logs(args: VmArg) -> Result<ExitCode, CliError> {
+pub(crate) async fn logs(args: LogsArgs) -> Result<ExitCode, CliError> {
     let vm = get(&args.vm).await?;
+    if args.follow {
+        return follow(&vm, 0).await;
+    }
     match std::fs::read(&vm.console_log) {
         Ok(log) => {
             use std::io::Write;
@@ -137,6 +142,119 @@ pub(crate) async fn logs(args: VmArg) -> Result<ExitCode, CliError> {
             Ok(ExitCode::SUCCESS)
         }
         Err(err) => Err(err.into()),
+    }
+}
+
+/// Lines of console history `fvm attach` shows before following.
+const ATTACH_HISTORY: usize = 20;
+
+pub(crate) async fn attach(args: VmArg) -> Result<ExitCode, CliError> {
+    let vm = get(&args.vm).await?;
+    if vm.state != i32::from(api::VmState::Running) {
+        return Err(CliError::NotRunning(vm.name));
+    }
+    let log = std::fs::read(&vm.console_log).unwrap_or_default();
+    let start = log
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, byte)| **byte == b'\n')
+        .nth(ATTACH_HISTORY)
+        .map_or(0, |(at, _)| at + 1);
+    eprintln!("attached to {}'s console; Ctrl-C detaches", vm.name);
+    follow(&vm, start as u64).await
+}
+
+/// Prints the console log from `offset` on as it grows, until the VM is no
+/// longer running or Ctrl-C. A restarted VM's new log is followed from its
+/// start.
+async fn follow(vm: &Vm, mut offset: u64) -> Result<ExitCode, CliError> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut daemon = connect().await?;
+    let mut stdout = std::io::stdout();
+    let mut ticks: u32 = 0;
+    loop {
+        if let Ok(mut file) = std::fs::File::open(&vm.console_log) {
+            let len = file.metadata()?.len();
+            if len < offset {
+                offset = 0; // A new boot wrote a new log.
+            }
+            if len > offset {
+                file.seek(SeekFrom::Start(offset))?;
+                let mut chunk = Vec::new();
+                file.take(len - offset).read_to_end(&mut chunk)?;
+                stdout.write_all(&chunk)?;
+                stdout.flush()?;
+                offset = len;
+            }
+        }
+        ticks = ticks.wrapping_add(1);
+        // Ask about the VM about once a second.
+        if ticks.is_multiple_of(5) {
+            let state = daemon
+                .get_vm(VmRef { vm: vm.id.clone() })
+                .await
+                .map(|reply| reply.into_inner().state)
+                .unwrap_or_default();
+            if state != i32::from(api::VmState::Running)
+                && state != i32::from(api::VmState::Starting)
+            {
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+            _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct EventView<'a> {
+    kind: &'a str,
+    vm: &'a str,
+    vm_id: &'a str,
+    unix_nanos: u64,
+    detail: &'a str,
+}
+
+pub(crate) async fn events(args: EventsArgs, json: bool) -> Result<ExitCode, CliError> {
+    let mut daemon = connect().await?;
+    let mut events = daemon
+        .events(api::EventsRequest {
+            vm: args.vm.unwrap_or_default(),
+        })
+        .await
+        .map_err(CliError::daemon("follow events"))?
+        .into_inner();
+    loop {
+        let event = tokio::select! {
+            event = events.message() => event.map_err(CliError::daemon("follow events"))?,
+            _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
+        };
+        let Some(event) = event else {
+            return Ok(ExitCode::SUCCESS); // The daemon stopped.
+        };
+        if json {
+            // One object per line, for `jq` and scripts.
+            println!(
+                "{}",
+                serde_json::to_string(&EventView {
+                    kind: &event.kind,
+                    vm: &event.vm_name,
+                    vm_id: &event.vm_id,
+                    unix_nanos: event.unix_nanos,
+                    detail: &event.detail,
+                })?
+            );
+        } else {
+            let seconds = event.unix_nanos / 1_000_000_000;
+            let (hours, minutes, secs) = ((seconds / 3600) % 24, (seconds / 60) % 60, seconds % 60);
+            println!(
+                "{hours:02}:{minutes:02}:{secs:02}  {:<10} {:<16} {}",
+                event.kind, event.vm_name, event.detail
+            );
+        }
     }
 }
 

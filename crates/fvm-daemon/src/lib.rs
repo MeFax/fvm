@@ -9,6 +9,7 @@
 
 mod boot;
 mod error;
+mod hooks;
 mod manager;
 mod record;
 mod service;

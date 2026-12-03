@@ -52,6 +52,8 @@ pub(crate) struct Manager {
     store: Store,
     env: BootEnv,
     index: Mutex<Index>,
+    /// What happens to VMs, for `Events` streams.
+    events: tokio::sync::broadcast::Sender<api::Event>,
 }
 
 #[derive(Debug, Default)]
@@ -126,6 +128,7 @@ impl Manager {
             store,
             env,
             index: Mutex::new(index),
+            events: tokio::sync::broadcast::channel(256).0,
         }))
     }
 
@@ -167,10 +170,33 @@ impl Manager {
             return Err(err);
         }
         let api = self.describe(&record, &Live::default());
+        self.emit("created", &record, record.spec.image.clone());
         let slot = Slot::new(record);
         self.lock_index().by_id.insert(slot.id.clone(), slot);
         tracing::info!(vm = %name, %id, "created");
         Ok(api)
+    }
+
+    /// Events from now on.
+    pub(crate) fn subscribe(&self) -> tokio::sync::broadcast::Receiver<api::Event> {
+        self.events.subscribe()
+    }
+
+    /// Tells `Events` streams and hooks that `kind` happened to `record`.
+    fn emit(&self, kind: &str, record: &VmRecord, detail: impl Into<String>) {
+        let event = api::Event {
+            kind: kind.to_owned(),
+            vm_id: record.id.clone(),
+            vm_name: record.name.clone(),
+            unix_nanos: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| {
+                    u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+                }),
+            detail: detail.into(),
+        };
+        crate::hooks::run(&self.paths.data_dir().join("hooks"), &event);
+        let _ = self.events.send(event);
     }
 
     async fn persist_new(&self, record: &VmRecord) -> Result<(), DaemonError> {
@@ -193,6 +219,7 @@ impl Manager {
         state.record.error.clear();
         state.record.stopped_on_purpose = false;
         self.store.save(&state.record)?;
+        self.emit("starting", &state.record, "");
 
         let booted = match boot::boot(&self.env, &self.paths, &state.record).await {
             Ok(booted) => booted,
@@ -201,6 +228,7 @@ impl Manager {
                 state.record.state = State::Failed;
                 state.record.error = err.to_string();
                 self.store.save(&state.record)?;
+                self.emit("failed", &state.record, err.to_string());
                 store::remove_dir(&self.paths.vm_runtime_dir(&parse_id(&slot.id)?));
                 return Err(err);
             }
@@ -233,6 +261,11 @@ impl Manager {
         state.record.reidentify = false;
         self.store.save(&state.record)?;
         tracing::info!(vm = %state.record.name, boot_ms = booted.boot_ms, "running");
+        self.emit(
+            "running",
+            &state.record,
+            format!("booted in {} ms", booted.boot_ms),
+        );
 
         tokio::spawn(supervise(
             Arc::downgrade(self),
@@ -358,6 +391,7 @@ impl Manager {
         state.record.spec.tunnels.push(format!("{host}:{guest}"));
         self.store.save(&state.record)?;
         tracing::info!(vm = %state.record.name, host, guest, "port forwarded");
+        self.emit("port", &state.record, format!("+{host}:{guest}"));
         Ok(self.describe(&state.record, &live_of(&state)))
     }
 
@@ -392,6 +426,7 @@ impl Manager {
             run.tunnels.remove(host);
         }
         self.store.save(&state.record)?;
+        self.emit("port", &state.record, format!("-{host}"));
         Ok(self.describe(&state.record, &live_of(&state)))
     }
 
@@ -463,6 +498,7 @@ impl Manager {
         state.record.spec = spec;
         self.store.save(&state.record)?;
         tracing::info!(vm = %state.record.name, "updated");
+        self.emit("updated", &state.record, "");
         Ok(self.describe(&state.record, &live_of(&state)))
     }
 
@@ -496,6 +532,7 @@ impl Manager {
             return Err(err);
         }
         tracing::info!(vm = %state.record.name, snapshot = name, "snapshot taken");
+        self.emit("snapshot", &state.record, name);
         Ok(snapshots::describe(name, &dir, &meta))
     }
 
@@ -529,6 +566,7 @@ impl Manager {
         state.record.spec.disk_bytes = meta.disk_bytes;
         self.store.save(&state.record)?;
         tracing::info!(vm = %state.record.name, snapshot = name, "snapshot restored");
+        self.emit("restored", &state.record, name);
         Ok(self.describe(&state.record, &live_of(&state)))
     }
 
@@ -612,8 +650,10 @@ impl Manager {
             let _ = self.store.remove(&record.id);
             return Err(err);
         }
+        let origin = source.record.name.clone();
         drop(source);
         let api = self.describe(&record, &Live::default());
+        self.emit("forked", &record, format!("from {origin}"));
         let slot = Slot::new(record);
         self.lock_index().by_id.insert(slot.id.clone(), slot);
         tracing::info!(vm = %name, from = reference, "forked");
@@ -765,6 +805,11 @@ impl Manager {
             store::remove_dir(&self.paths.vm_runtime_dir(&vm_id));
         }
         tracing::info!(vm = %state.record.name, state = ?state.record.state, "stopped");
+        if state.record.state == State::Failed {
+            self.emit("failed", &state.record, state.record.error.clone());
+        } else {
+            self.emit("stopped", &state.record, "");
+        }
         if state.record.spec.ephemeral {
             self.forget(&state.record);
             return;
@@ -805,6 +850,7 @@ impl Manager {
                     return;
                 }
                 tracing::info!(vm = %state.record.name, ?delay, "restarting");
+                manager.emit("restarting", &state.record, format!("after {delay:?}"));
             }
             if manager.resolve(&slot.id).is_err() {
                 return;
@@ -864,6 +910,9 @@ impl Manager {
                 };
                 if expired {
                     tracing::info!(vm = %name, "time to live is over; removing");
+                    if let Ok(slot) = self.resolve(&slot.id) {
+                        self.emit("expired", &slot.state.lock().await.record, "");
+                    }
                     if let Err(err) = self.remove(&slot.id, true).await {
                         tracing::warn!(vm = %name, %err, "cannot remove an expired VM");
                     }
@@ -873,6 +922,7 @@ impl Manager {
                     && is_idle(&agent, Duration::from_secs(idle_after)).await
                 {
                     tracing::info!(vm = %name, "idle; stopping");
+                    self.emit("idle", &slot.state.lock().await.record, "");
                     if let Err(err) = self.stop(&slot.id, false, true).await {
                         tracing::warn!(vm = %name, %err, "cannot stop an idle VM");
                     }
@@ -883,6 +933,7 @@ impl Manager {
 
     /// Drops a VM from the index and deletes its files.
     fn forget(&self, record: &VmRecord) {
+        self.emit("removed", record, "");
         {
             let mut index = self.lock_index();
             index.by_id.remove(&record.id);

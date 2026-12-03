@@ -76,8 +76,13 @@ pub(crate) enum Command {
     Rm(RmArgs),
     /// Show what changed in a VM's file system compared with its image.
     Diff(VmArg),
-    /// Show a VM's console log.
-    Logs(VmArg),
+    /// Show a VM's console log; `-f` follows it.
+    Logs(LogsArgs),
+    /// Follow a running VM's console live, from its last lines, until it
+    /// stops or Ctrl-C.
+    Attach(VmArg),
+    /// Show what happens to VMs as it happens; `--vm` for one VM.
+    Events(EventsArgs),
     /// Show everything fvm knows about a VM, as JSON.
     Inspect(VmArg),
     /// List local images; with --library, the distributions fvm offers.
@@ -426,6 +431,22 @@ pub(crate) struct ImagesArgs {
     /// Image names.
     #[arg(required = true)]
     pub(crate) images: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct LogsArgs {
+    /// VM name or id.
+    pub(crate) vm: String,
+    /// Keep printing what the console writes, until the VM stops or Ctrl-C.
+    #[arg(short, long)]
+    pub(crate) follow: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct EventsArgs {
+    /// Only events of this VM (name or id).
+    #[arg(long)]
+    pub(crate) vm: Option<String>,
 }
 
 #[derive(Debug, Args)]

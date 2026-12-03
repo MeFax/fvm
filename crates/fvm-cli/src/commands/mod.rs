@@ -47,6 +47,8 @@ pub(crate) async fn dispatch(command: Command, json: bool) -> Result<ExitCode, C
         Command::Rm(args) => vm::remove(args, json).await,
         Command::Diff(args) => diff::diff(args, json).await,
         Command::Logs(args) => vm::logs(args).await,
+        Command::Attach(args) => vm::attach(args).await,
+        Command::Events(args) => vm::events(args, json).await,
         Command::Inspect(args) => vm::inspect(args).await,
         Command::Images(args) => images::list(&args, json),
         Command::Pull(args) => images::pull(args, json).await,
