@@ -320,6 +320,7 @@ async fn make_in(
     let _ = machine.kill().await;
     #[cfg(any(target_os = "linux", windows))]
     drop(network);
+    let _ = tokio::fs::remove_dir_all(&run_dir).await;
     result?;
     // Guest memory that is not shared is written out whole, zeros and all.
     let memory = work.join(file::SNAPSHOT).join("memory-ranges");
@@ -328,7 +329,6 @@ async fn make_in(
             .await
             .map_err(|err| DaemonError::Boot(err.to_string()))??;
     }
-    let _ = tokio::fs::remove_dir_all(&run_dir).await;
     let meta = Meta {
         format: FORMAT,
         kind: kind.clone(),
@@ -437,6 +437,18 @@ fn evict(root: &Path) {
     templates.sort_by_key(|(used, _)| std::cmp::Reverse(*used));
     for (_, dir) in templates.into_iter().skip(MAX_TEMPLATES) {
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Deletes templates a daemon that died was making.
+pub(crate) fn remove_unfinished(paths: &Paths) {
+    let Ok(entries) = std::fs::read_dir(dir(paths)) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if entry.file_name().to_string_lossy().starts_with(".making-") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
 }
 

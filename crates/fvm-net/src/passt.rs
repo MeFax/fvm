@@ -28,21 +28,49 @@ const STARTUP_POLL: Duration = Duration::from_millis(2);
 #[derive(Debug, Clone)]
 pub struct Passt {
     binary: PathBuf,
+    /// Whether it serves vhost-user, which Cloud Hypervisor needs; passt
+    /// releases before late 2024 (Ubuntu 24.04's) do not.
+    vhost_user: bool,
 }
 
 impl Passt {
     /// File name of the passt binary.
     pub const BINARY_NAME: &str = "passt";
 
-    /// Finds passt among fvm's runtime assets first, then on `PATH`.
+    /// Finds passt among fvm's runtime assets first, then on `PATH`,
+    /// preferring one that serves vhost-user.
     pub fn locate(runtime_assets: &Path) -> Option<Self> {
         let bundled = runtime_assets.join(Self::BINARY_NAME);
-        let binary = if bundled.is_file() {
-            bundled
-        } else {
-            fvm_core::host::find_program(Self::BINARY_NAME)?
-        };
-        Some(Self { binary })
+        let candidates: Vec<PathBuf> = [
+            bundled.is_file().then_some(bundled),
+            fvm_core::host::find_program(Self::BINARY_NAME),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        candidates
+            .iter()
+            .find(|binary| serves_vhost_user(binary))
+            .map(|binary| Self {
+                binary: binary.clone(),
+                vhost_user: true,
+            })
+            .or_else(|| {
+                candidates.first().map(|binary| Self {
+                    binary: binary.clone(),
+                    vhost_user: false,
+                })
+            })
+    }
+
+    /// The binary in use.
+    pub fn binary(&self) -> &Path {
+        &self.binary
+    }
+
+    /// Whether it serves vhost-user; without it no VM gets a network.
+    pub fn serves_vhost_user(&self) -> bool {
+        self.vhost_user
     }
 
     /// The addresses the guest uses: QEMU user mode's, which passt serves.
@@ -52,6 +80,15 @@ impl Passt {
 
     /// Starts passt for one VM and waits until its socket accepts the VMM.
     pub async fn start(&self, spec: &NetworkSpec) -> Result<crate::Network, NetworkError> {
+        if !self.vhost_user {
+            return Err(NetworkError::Startup {
+                log: format!(
+                    "{} is too old: it lacks --vhost-user, added in passt 2024_11; \
+                     `fvm doctor` says how to get a newer one",
+                    self.binary.display()
+                ),
+            });
+        }
         let socket = spec.state_dir.join(file::SOCKET);
         let log_path = spec.state_dir.join(file::LOG);
         tokio::fs::create_dir_all(&spec.state_dir).await?;
@@ -102,7 +139,7 @@ impl Passt {
         loop {
             if is_socket(&socket).await {
                 return Ok(crate::Network::Passt(PasstNetwork {
-                    _child: child,
+                    child,
                     _egress: egress,
                     attachment: NetworkAttachment::VhostUser { socket },
                 }));
@@ -122,6 +159,18 @@ impl Passt {
     }
 }
 
+/// Whether the passt at `binary` has `--vhost-user`.
+fn serves_vhost_user(binary: &Path) -> bool {
+    Command::new(binary)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            let text = [output.stdout, output.stderr].concat();
+            String::from_utf8_lossy(&text).contains("--vhost-user")
+        })
+}
+
 /// Checks that this host can run the filter that keeps `nat` guests off
 /// internal networks, by starting `true` under it.
 pub fn probe_egress_filter() -> std::io::Result<()> {
@@ -131,7 +180,7 @@ pub fn probe_egress_filter() -> std::io::Result<()> {
 /// A running passt instance. Dropping it stops passt.
 #[derive(Debug)]
 pub struct PasstNetwork {
-    _child: Child,
+    child: Child,
     /// Answers passt's filtered calls in `nat`; ends when passt does.
     _egress: Option<egress::Supervisor>,
     attachment: NetworkAttachment,
@@ -147,6 +196,12 @@ impl PasstNetwork {
     /// own pcap (`NetworkSpec::capture`) is set when it starts.
     pub fn taps(&self) -> Option<crate::Taps> {
         None
+    }
+
+    /// Resolves when passt exits. The VMM does not reconnect to a new one.
+    pub async fn exited(&mut self) {
+        let status = self.child.wait().await;
+        tracing::warn!(?status, "passt exited");
     }
 
     /// Nothing to do once the guest is up: its virtio-net device is

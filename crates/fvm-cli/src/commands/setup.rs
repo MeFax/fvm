@@ -6,8 +6,6 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use fvm_assets::Fetched;
-#[cfg(not(windows))]
-use fvm_core::host::find_program;
 use fvm_core::paths::{Paths, asset};
 use fvm_core::resources::ByteSize;
 use serde::Serialize;
@@ -195,11 +193,28 @@ fn check_assets(paths: &Paths) -> Check {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn check_network(paths: &Paths) -> Check {
     let bundled = paths.runtime_assets().join("passt");
-    match find_program("passt").or_else(|| bundled.is_file().then_some(bundled)) {
-        Some(path) => Check::new("passt", Status::Ok, path.display().to_string()),
+    match fvm_net::Backend::locate(&paths.runtime_assets()) {
+        Some(passt) if passt.serves_vhost_user() => {
+            Check::new("passt", Status::Ok, passt.binary().display().to_string())
+        }
+        Some(passt) => Check::new(
+            "passt",
+            Status::Fail,
+            format!(
+                "{} is too old (no --vhost-user, added in passt 2024_11): \
+                 VMs can only use --net none",
+                passt.binary().display()
+            ),
+        )
+        .fix(format!(
+            "get a newer passt from your distribution's backports, or the project's \
+             static build: curl -Lo {0} https://passt.top/builds/latest/x86_64/passt \
+             && chmod +x {0}",
+            bundled.display()
+        )),
         None => Check::new(
             "passt",
             Status::Warn,
@@ -207,6 +222,11 @@ fn check_network(paths: &Paths) -> Check {
         )
         .fix("install passt: apt/dnf/pacman install passt"),
     }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn check_network(_paths: &Paths) -> Check {
+    Check::new("passt", Status::Warn, "no networking on this platform")
 }
 
 /// Shared folders (`-v`) need virtiofsd; nothing else does.

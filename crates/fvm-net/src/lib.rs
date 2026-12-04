@@ -75,6 +75,16 @@ impl Network {
         }
     }
 
+    /// Resolves when the backend process exits; never for a TAP device,
+    /// which has none.
+    pub async fn exited(&mut self) {
+        match self {
+            Self::Passt(network) => network.exited().await,
+            #[cfg(target_os = "linux")]
+            Self::Bridge(_) => std::future::pending().await,
+        }
+    }
+
     /// Finishes the connection once the guest's agent answers.
     pub async fn attach_guest(
         &mut self,

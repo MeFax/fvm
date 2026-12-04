@@ -107,8 +107,11 @@ impl Manager {
         let env = BootEnv::discover(&paths)?;
         let store = Store::new(paths.vms_dir());
         let mut index = Index::default();
+        // Nothing runs yet: sockets and logs of VMs that ran under a daemon
+        // that died, or of a template it was making, are leftovers.
+        store::remove_dir(&paths.vms_runtime_dir());
+        crate::templates::remove_unfinished(&paths);
         for mut record in store.load_all() {
-            store::remove_dir(&paths.vm_runtime_dir(&parse_id(&record.id)?));
             if record.spec.ephemeral {
                 tracing::info!(vm = %record.name, "removing ephemeral VM left from a previous run");
                 store.remove(&record.id)?;
@@ -791,6 +794,24 @@ impl Manager {
 
     /// Records that a VM's hypervisor exited, and restarts it if its policy
     /// says so.
+    /// The network backend of a running VM exited: the guest has no network
+    /// until it restarts. Says so; the VM keeps running.
+    async fn on_network_lost(self: &Arc<Self>, id: &str) {
+        let Ok(slot) = self.resolve(id) else { return };
+        let mut state = slot.state.lock().await;
+        if state.record.state != State::Running {
+            return;
+        }
+        let message = "the network backend exited, so the VM has no network; \
+                       stop and start it to get it back";
+        tracing::warn!(vm = %state.record.name, "{message}");
+        message.clone_into(&mut state.record.error);
+        if let Err(err) = self.store.save(&state.record) {
+            tracing::warn!(vm = %state.record.name, %err, "cannot save the VM record");
+        }
+        self.emit("network-lost", &state.record, message);
+    }
+
     async fn on_exit(self: &Arc<Self>, id: &str, exit: Result<MachineExit, DriverError>) {
         let Ok(slot) = self.resolve(id) else { return };
         let mut state = slot.state.lock().await;
@@ -1007,9 +1028,19 @@ async fn supervise(
     mut kill: oneshot::Receiver<()>,
     stopped: watch::Sender<bool>,
 ) {
-    let exit = tokio::select! {
-        exit = machine.wait() => exit,
-        Ok(()) = &mut kill => machine.kill().await,
+    let mut network = network;
+    let mut network_up = network.is_some();
+    let exit = loop {
+        tokio::select! {
+            exit = machine.wait() => break exit,
+            Ok(()) = &mut kill => break machine.kill().await,
+            () = boot::network_exited(network.as_mut()), if network_up => {
+                network_up = false;
+                if let Some(manager) = manager.upgrade() {
+                    manager.on_network_lost(&id).await;
+                }
+            }
+        }
     };
     drop(network);
     if let Some(manager) = manager.upgrade() {

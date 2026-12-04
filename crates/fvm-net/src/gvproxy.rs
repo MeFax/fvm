@@ -216,6 +216,21 @@ pub struct GvProxyNetwork {
 }
 
 impl GvProxyNetwork {
+    /// Resolves when gvproxy exits; checked every two seconds.
+    pub async fn exited(&mut self) {
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    tracing::warn!(?status, "gvproxy exited");
+                    return;
+                }
+                Ok(None) => tokio::time::sleep(std::time::Duration::from_secs(2)).await,
+                // Cannot tell: say nothing rather than raise a false alarm.
+                Err(_) => std::future::pending().await,
+            }
+        }
+    }
+
     /// Hyper-V VMs have no network device for it: always `None`.
     pub fn attachment(&self) -> Option<&NetworkAttachment> {
         None

@@ -77,7 +77,12 @@ impl Paths {
 
     /// Private runtime directory of a VM: sockets. Gone when the VM stops.
     pub fn vm_runtime_dir(&self, id: &VmId) -> PathBuf {
-        self.run.join("vms").join(id.as_str())
+        self.vms_runtime_dir().join(id.as_str())
+    }
+
+    /// Directory holding every VM's runtime directory.
+    pub fn vms_runtime_dir(&self) -> PathBuf {
+        self.run.join("vms")
     }
 
     /// Persistent directory of a VM: its record, logs and writable disk.

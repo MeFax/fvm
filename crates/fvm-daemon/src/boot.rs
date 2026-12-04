@@ -124,6 +124,19 @@ impl BootEnv {
     }
 }
 
+/// Resolves when the network backend of a VM exits; never for a VM
+/// without one, or one whose network has no process of its own.
+pub(crate) async fn network_exited(network: Option<&mut NetworkHandle>) {
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(network) = network {
+        network.exited().await;
+        return;
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = network;
+    std::future::pending::<()>().await;
+}
+
 /// Live copies of a running VM's frames, where the host carries them.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn taps_of(network: Option<&NetworkHandle>) -> Option<fvm_net::Taps> {

@@ -41,6 +41,12 @@ pub(crate) fn run() -> ExitCode {
         }
         0 => {
             signals::restore(&blocked);
+            // The guest powers off when the server dies, so the kernel's
+            // out-of-memory killer must pick anything else. Commands it
+            // starts go back to the normal score.
+            if let Err(err) = fs::write("/proc/self/oom_score_adj", "-1000") {
+                eprintln!("fvm-agent: cannot protect the server from the OOM killer: {err}");
+            }
             crate::server::run()
         }
         server => reap_forever(server, &blocked),

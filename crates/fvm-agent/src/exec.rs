@@ -228,6 +228,8 @@ fn spawn(spec: &ProcessSpec) -> io::Result<Process> {
     if let Some(arg0) = &spec.arg0 {
         command.arg0(arg0);
     }
+    // SAFETY: only async-signal-safe system calls, no allocation.
+    unsafe { command.pre_exec(normal_oom_score) };
 
     // `command` owns the child's ends of the terminal or pipes and closes
     // them when it goes out of scope at the end of this function. That
@@ -288,6 +290,24 @@ fn spawn(spec: &ProcessSpec) -> io::Result<Process> {
     // `process` remain open in the agent.
     drop(command);
     Ok(process)
+}
+
+/// Undoes the server's protection from the out-of-memory killer, which
+/// children inherit: a command that eats the guest's memory is what the
+/// kernel should kill, not the agent.
+fn normal_oom_score() -> io::Result<()> {
+    // SAFETY: open, write and close with a static path and buffer.
+    unsafe {
+        let fd = libc::open(
+            c"/proc/self/oom_score_adj".as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC,
+        );
+        if fd >= 0 {
+            libc::write(fd, b"0".as_ptr().cast(), 1);
+            libc::close(fd);
+        }
+    }
+    Ok(())
 }
 
 /// Makes the child give up root after its session is set up, when the

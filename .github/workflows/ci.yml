@@ -37,6 +37,68 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  # Real VMs: GitHub's Linux runners expose KVM. Skipped, with a notice,
+  # on a runner without it.
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Ubuntu 24.04's passt predates vhost-user; build a pinned release.
+      PASST_TAG: 2026_10_02.cba3570
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        id: kvm
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "::notice::no /dev/kvm on this runner; skipping the end-to-end tests"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rule='KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"'
+          echo "$rule" | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install system packages
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler musl-tools virtiofsd
+
+      - name: Build passt
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          git clone --depth 1 --branch "$PASST_TAG" https://passt.top/passt "$RUNNER_TEMP/passt"
+          make -C "$RUNNER_TEMP/passt" passt
+          sudo install -m 755 "$RUNNER_TEMP/passt/passt" /usr/local/bin/passt
+          passt --help | grep -q -- --vhost-user
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.kvm.outputs.available == 'true'
+
+      - name: Build fvm
+        if: steps.kvm.outputs.available == 'true'
+        run: |
+          cargo xtask dist
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 target/dist/fvm-*-x86_64-linux "$HOME/.local/bin/fvm"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Set up fvm
+        if: steps.kvm.outputs.available == 'true'
+        run: fvm setup
+
+      - name: End-to-end
+        if: steps.kvm.outputs.available == 'true'
+        run: tests/e2e/linux.sh
+
+      - name: Daemon log
+        if: failure() && steps.kvm.outputs.available == 'true'
+        run: tail -100 "$HOME/.local/share/fvm/fvmd.log" || true
+
   sdk:
     runs-on: ubuntu-24.04
     steps:
