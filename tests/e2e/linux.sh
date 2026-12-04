@@ -138,8 +138,16 @@ snapshot_and_fork() {
 
 shared_folder() {
     mkdir -p "$WORK/share" && echo shared >"$WORK/share/f"
-    [[ $(fvm run --net none -v "$WORK/share:/mnt:ro" alpine -- cat /mnt/f) == shared ]] &&
-        ! fvm run --net none -v "$WORK/share:/mnt:ro" alpine -- touch /mnt/g
+    fvm run --net none -v "$WORK/share:/mnt" alpine -- sh -c 'cat /mnt/f && echo back > /mnt/g' &&
+        [[ $(cat "$WORK/share/g") == back ]] || return 1
+    if fvm doctor | grep -q 'older than 1.11'; then
+        # This virtiofsd cannot enforce read-only: it must be refused, not
+        # faked inside the guest.
+        ! fvm run --net none -v "$WORK/share:/mnt:ro" alpine -- true
+    else
+        [[ $(fvm run --net none -v "$WORK/share:/mnt:ro" alpine -- cat /mnt/f) == shared ]] &&
+            ! fvm run --net none -v "$WORK/share:/mnt:ro" alpine -- touch /mnt/h
+    fi
 }
 
 build_an_image() {

@@ -67,9 +67,24 @@ const VIRTIOFSD_PATHS: [&str; 3] = [
     "/usr/lib/qemu/virtiofsd",
 ];
 
-/// The installed virtiofsd, if any.
+/// Whether the virtiofsd at `binary` can share a folder read-only
+/// (`--readonly`, virtiofsd 1.11 and newer).
+pub fn virtiofsd_shares_read_only(binary: &Path) -> bool {
+    std::process::Command::new(binary)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            let text = [output.stdout, output.stderr].concat();
+            String::from_utf8_lossy(&text).contains("--readonly")
+        })
+}
+
+/// The installed virtiofsd, if any: the first that can share read-only,
+/// else the first found, so a newer one on `PATH` (`cargo install`) wins
+/// over an old one from the distribution.
 pub fn locate_virtiofsd() -> Option<PathBuf> {
-    VIRTIOFSD_PATHS
+    let found: Vec<PathBuf> = VIRTIOFSD_PATHS
         .iter()
         .map(PathBuf::from)
         .chain(std::env::var_os("PATH").into_iter().flat_map(|path| {
@@ -77,7 +92,13 @@ pub fn locate_virtiofsd() -> Option<PathBuf> {
                 .map(|dir| dir.join("virtiofsd"))
                 .collect::<Vec<_>>()
         }))
-        .find(|path| path.is_file())
+        .filter(|path| path.is_file())
+        .collect();
+    found
+        .iter()
+        .find(|path| virtiofsd_shares_read_only(path))
+        .or_else(|| found.first())
+        .cloned()
 }
 
 /// The Cloud Hypervisor backend.
@@ -85,6 +106,8 @@ pub fn locate_virtiofsd() -> Option<PathBuf> {
 pub struct CloudHypervisor {
     binary: PathBuf,
     virtiofsd: Option<PathBuf>,
+    /// Whether that virtiofsd has `--readonly` (1.11 and newer).
+    virtiofsd_read_only: bool,
 }
 
 impl CloudHypervisor {
@@ -93,12 +116,14 @@ impl CloudHypervisor {
         Self {
             binary,
             virtiofsd: None,
+            virtiofsd_read_only: false,
         }
     }
 
     /// Serves shared folders with the `virtiofsd` at `path`.
     #[must_use]
     pub fn with_virtiofsd(mut self, path: Option<PathBuf>) -> Self {
+        self.virtiofsd_read_only = path.as_deref().is_some_and(virtiofsd_shares_read_only);
         self.virtiofsd = path;
         self
     }
@@ -114,6 +139,15 @@ impl CloudHypervisor {
                     .to_owned(),
             )
         })?;
+        // Read-only is the host's promise: a guest's root could undo a
+        // read-only mount inside the guest, so there is no fallback.
+        if !self.virtiofsd_read_only && spec.shares.iter().any(|share| share.read_only) {
+            return Err(DriverError::InvalidSpec(format!(
+                "{} is older than 1.11 and cannot share a folder read-only; \
+                 install a newer virtiofsd, or share it read-write (without :ro)",
+                virtiofsd.display()
+            )));
+        }
         let mut helpers = Vec::new();
         for (index, share) in spec.shares.iter().enumerate() {
             let socket = spec.state_dir.join(file::share_socket(index));

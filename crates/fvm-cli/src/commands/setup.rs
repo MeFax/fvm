@@ -233,7 +233,22 @@ fn check_network(_paths: &Paths) -> Check {
 #[cfg(target_os = "linux")]
 fn check_shares() -> Check {
     match fvm_driver_chv::locate_virtiofsd() {
-        Some(path) => Check::new("shares", Status::Ok, path.display().to_string()),
+        Some(path) if fvm_driver_chv::virtiofsd_shares_read_only(&path) => {
+            Check::new("shares", Status::Ok, path.display().to_string())
+        }
+        Some(path) => Check::new(
+            "shares",
+            Status::Warn,
+            format!(
+                "{} is older than 1.11: folders can be shared read-write only, \
+                 `-v DIR:PATH:ro` is refused",
+                path.display()
+            ),
+        )
+        .fix(
+            "install virtiofsd 1.11 or newer: your distribution's backports, \
+             or `cargo install virtiofsd` (needs libseccomp-dev and libcap-ng-dev)",
+        ),
         None => Check::new(
             "shares",
             Status::Warn,
