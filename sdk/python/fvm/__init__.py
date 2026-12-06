@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Union
 
 __all__ = ["Fvm", "Vm", "ExecResult", "FvmError"]
-__version__ = "0.0.1"
+__version__ = "0.1.0"
 
 # fvm's own failures exit with this, as `docker run` does; anything else is
 # the guest command's exit code.
