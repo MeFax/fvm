@@ -76,6 +76,14 @@
         $env:Path = "$env:Path;$dir"
         Say "added $dir to your PATH (new terminals pick it up)"
     }
+    # Other programs are called fvm too (Flutter Version Management, for
+    # one). Whichever comes first on PATH answers to `fvm`.
+    $first = Get-Command fvm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($first -and $first.Source -ne $exe) {
+        Say "warning: another program called fvm comes first on your PATH: $($first.Source)"
+        Say "  typing fvm runs that one, not this. Remove or rename it, or put $dir"
+        Say "  before its folder in PATH. Meanwhile run: & '$exe'"
+    }
 
     if (-not (Test-Path (Join-Path $env:SystemRoot 'System32\vmcompute.exe'))) {
         Say 'the Virtual Machine Platform feature is off. Turn it on from an elevated terminal:'

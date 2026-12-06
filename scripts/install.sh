@@ -77,6 +77,13 @@ main() {
         *":$install_dir:"*) ;;
         *) say "add it to your PATH: export PATH=\"$install_dir:\$PATH\"" ;;
     esac
+    # Other programs are called fvm too (Flutter Version Management, for
+    # one). Whichever comes first on PATH answers to `fvm`.
+    first="$(command -v fvm 2>/dev/null || true)"
+    if [ -n "$first" ] && [ "$first" != "$install_dir/fvm" ]; then
+        say "warning: another program called fvm comes first on your PATH: $first"
+        say "  typing fvm runs that one, not this; remove it or put $install_dir first"
+    fi
 
     if [ "${FVM_NO_SETUP:-0}" != "1" ]; then
         "$install_dir/fvm" setup
