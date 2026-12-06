@@ -463,7 +463,7 @@ geliştirilir; yayın sonra.
 | `fvm-images` | Çekirdek config'i + resmi imaj tarifleri + yayın CI'ı |
 | `fvm-web` | Web sitesi, dokümantasyon, kurulum betikleri |
 
-Yerelde önerilen yer: `D:\Dev Hub\Vault\freeSpace94\{fvm, fvm-images, fvm-web}`.
+Üç depo yerelde yan yana klonlanır: `fvm`, `fvm-images`, `fvm-web`.
 
 ```
 fvm/

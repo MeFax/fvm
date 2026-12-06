@@ -282,12 +282,12 @@ mod tests {
 
     #[test]
     fn names_follow_the_portable_rules() {
-        assert!(valid_name("ibrahim"));
+        assert!(valid_name("irmak"));
         assert!(valid_name("_svc-1"));
         assert!(!valid_name(""));
         assert!(!valid_name("1abc"));
         assert!(!valid_name("-abc"));
-        assert!(!valid_name("Ibrahim"));
+        assert!(!valid_name("Irmak"));
         assert!(!valid_name("a b"));
         assert!(!valid_name("../etc"));
         assert!(!valid_name(&"a".repeat(33)));
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn adds_an_account_with_the_next_free_id() {
         let added = add(
-            "ibrahim",
+            "irmak",
             "/bin/bash",
             PASSWD,
             GROUP,
@@ -309,22 +309,22 @@ mod tests {
         assert!(
             added
                 .passwd
-                .ends_with("ibrahim:x:1001:1001:ibrahim:/home/ibrahim:/bin/bash\n")
+                .ends_with("irmak:x:1001:1001:irmak:/home/irmak:/bin/bash\n")
         );
         assert!(
-            added.group.contains("\nsudo:x:27:ibrahim\n"),
+            added.group.contains("\nsudo:x:27:irmak\n"),
             "{}",
             added.group
         );
         assert!(
-            added.group.contains("\nwheel:x:10:alice,ibrahim\n"),
+            added.group.contains("\nwheel:x:10:alice,irmak\n"),
             "{}",
             added.group
         );
-        assert!(added.group.ends_with("ibrahim:x:1001:\n"));
+        assert!(added.group.ends_with("irmak:x:1001:\n"));
         assert_eq!(
             added.shadow.as_deref(),
-            Some("root:*:1::::::\nibrahim:!:20000:0:99999:7:::\n")
+            Some("root:*:1::::::\nirmak:!:20000:0:99999:7:::\n")
         );
     }
 
@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn ids_taken_by_groups_are_skipped_for_new_pairs() {
         let group = format!("{GROUP}docker:x:1001:\n");
-        let added = add("ibrahim", "/bin/sh", PASSWD, &group, None, 0)
+        let added = add("irmak", "/bin/sh", PASSWD, &group, None, 0)
             .expect("valid")
             .expect("new");
         assert_eq!((added.uid, added.gid), (1002, 1002));
@@ -371,7 +371,7 @@ mod tests {
         fs::write(root.join("etc/skel/.profile"), "# profile\n").expect("profile");
         fs::write(root.join("usr/bin/sudo"), "").expect("sudo");
 
-        let first = ensure(&root, "ibrahim").expect("ensure");
+        let first = ensure(&root, "irmak").expect("ensure");
         assert_eq!(
             first,
             Ensured {
@@ -379,14 +379,14 @@ mod tests {
                 elevation: "sudo"
             }
         );
-        assert!(root.join("home/ibrahim/.profile").is_file());
-        let rule = fs::read_to_string(root.join("etc/sudoers.d/90-fvm-ibrahim")).expect("rule");
-        assert_eq!(rule, "ibrahim ALL=(ALL:ALL) NOPASSWD: ALL\n");
+        assert!(root.join("home/irmak/.profile").is_file());
+        let rule = fs::read_to_string(root.join("etc/sudoers.d/90-fvm-irmak")).expect("rule");
+        assert_eq!(rule, "irmak ALL=(ALL:ALL) NOPASSWD: ALL\n");
 
-        let again = ensure(&root, "ibrahim").expect("again");
+        let again = ensure(&root, "irmak").expect("again");
         assert!(!again.created);
         let passwd = fs::read_to_string(root.join("etc/passwd")).expect("passwd");
-        assert_eq!(passwd.matches("ibrahim:").count(), 1);
+        assert_eq!(passwd.matches("irmak:").count(), 1);
         assert!(ensure(&root, "../evil").is_err());
         let _ = fs::remove_dir_all(root);
     }

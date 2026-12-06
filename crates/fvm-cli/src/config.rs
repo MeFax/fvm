@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn login_names_become_portable_account_names() {
-        assert_eq!(account_name("İbrahim"), "ibrahim");
+        assert_eq!(account_name("İrmak"), "irmak");
         assert_eq!(account_name("Şükrü Öztürk"), "sukruozturk");
         assert_eq!(account_name("jdoe"), "jdoe");
         assert_eq!(account_name("John.Doe"), "johndoe");
