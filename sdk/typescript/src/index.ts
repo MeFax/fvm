@@ -70,6 +70,8 @@ export interface RunOptions extends ExecOptions {
   ttl?: string;
   idleStop?: string;
   restart?: "no" | "on-failure" | "always";
+  /** Boot the image's systemd, like a server (`--systemd`). */
+  systemd?: boolean;
 }
 
 type Command = string | string[];
@@ -272,6 +274,7 @@ function runFlags(options: RunOptions): string[] {
   for (const port of options.ports ?? []) flags.push("-p", port);
   for (const volume of options.volumes ?? []) flags.push("-v", volume);
   flags.push(...labelFlags(options.labels ?? {}));
+  if (options.systemd) flags.push("--systemd");
   return flags;
 }
 

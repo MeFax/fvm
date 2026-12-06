@@ -35,6 +35,8 @@ pub mod key {
     /// `1` on the first boot of a fork: give the guest a machine id and SSH
     /// host keys of its own instead of its source's.
     pub const REIDENTIFY: &str = "reidentify";
+    /// `systemd`: hand PID 1 to the image's systemd once the agent is up.
+    pub const INIT: &str = "init";
 }
 
 /// A kernel command line under construction.

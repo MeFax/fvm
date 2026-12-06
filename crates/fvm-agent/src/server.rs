@@ -143,7 +143,11 @@ impl Agent for AgentService {
         tracing::info!("shutdown requested");
         tokio::spawn(async {
             tokio::time::sleep(SHUTDOWN_DELAY).await;
-            crate::init::power_off();
+            if crate::init::under_systemd() {
+                crate::init::ask_systemd_to_power_off();
+            } else {
+                crate::init::power_off();
+            }
         });
         Ok(Response::new(ShutdownResponse {}))
     }

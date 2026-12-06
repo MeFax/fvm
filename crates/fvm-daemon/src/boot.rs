@@ -111,6 +111,13 @@ impl BootEnv {
         self.images.resolve(name)
     }
 
+    /// Whether the image asks to boot systemd (`LABEL fvm.init=systemd`).
+    pub(crate) fn image_wants_systemd(&self, name: &str) -> bool {
+        self.images
+            .label(name, fvm_core::brand::INIT_LABEL)
+            .is_some_and(|init| init == "systemd")
+    }
+
     /// What templates are made with.
     fn template_inputs(&self) -> templates::Inputs {
         templates::Inputs {
@@ -259,6 +266,14 @@ pub(crate) async fn boot(
             .set(key::REIDENTIFY, "1")
             .map_err(|err| DaemonError::InvalidSpec(err.to_string()))?;
     }
+    if record.spec.systemd {
+        // udev would otherwise rename eth0, which the agent has configured,
+        // to a predictable name.
+        cmdline
+            .set(key::INIT, "systemd")
+            .and_then(|c| c.push("net.ifnames=0"))
+            .map_err(|err| DaemonError::InvalidSpec(err.to_string()))?;
+    }
     let mut disks = vec![Disk {
         path: image,
         format: DiskFormat::Raw,
@@ -379,7 +394,13 @@ fn template_kind(
     record: &VmRecord,
     spec: &LaunchSpec,
 ) -> Option<templates::Kind> {
-    if !env.driver.can_snapshot() || !record.spec.shares.is_empty() || record.reidentify {
+    // A systemd VM is a server that boots once, not a quick run worth a
+    // template; its services would also resume mid-flight.
+    if !env.driver.can_snapshot()
+        || !record.spec.shares.is_empty()
+        || record.reidentify
+        || record.spec.systemd
+    {
         return None;
     }
     if !templates::enabled(paths) {

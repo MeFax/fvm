@@ -25,6 +25,8 @@ pub(crate) struct BootParams {
     pub(crate) net_over_vsock: bool,
     /// First boot of a fork: new machine id and SSH host keys.
     pub(crate) reidentify: bool,
+    /// Hand PID 1 to the image's systemd once the agent is up.
+    pub(crate) systemd: bool,
 }
 
 impl BootParams {
@@ -38,6 +40,7 @@ impl BootParams {
             dhcp: false,
             net_over_vsock: false,
             reidentify: false,
+            systemd: false,
         };
         let (mut cidr, mut gateway, mut dns) = (None, None, None);
         for (name, value) in cmdline::parse(cmdline) {
@@ -52,6 +55,7 @@ impl BootParams {
                 key::DNS => dns = value.parse::<Ipv4Addr>().ok(),
                 key::NET => params.net_over_vsock = value == "vsock",
                 key::REIDENTIFY => params.reidentify = value == "1",
+                key::INIT => params.systemd = value == "systemd",
                 _ => {}
             }
         }
@@ -76,6 +80,13 @@ mod tests {
         assert_eq!(params.root_fs, "ext4");
         assert_eq!(params.hostname.as_deref(), Some("lab"));
         assert_eq!(params.network, None);
+    }
+
+    #[test]
+    fn systemd_is_asked_for_by_name() {
+        assert!(BootParams::from_cmdline("fvm.init=systemd net.ifnames=0").systemd);
+        assert!(!BootParams::from_cmdline("fvm.init=other").systemd);
+        assert!(!BootParams::from_cmdline("fvm.root=/dev/vda").systemd);
     }
 
     #[test]

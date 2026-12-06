@@ -134,13 +134,7 @@ fn rename_host(hostname: &str) {
         eprintln!("fvm-agent: cannot set hostname: {err}");
         return;
     }
-    let _ = fs::write(
-        "/etc/hostname",
-        format!(
-            "{hostname}
-"
-        ),
-    );
+    let _ = fs::write("/etc/hostname", format!("{hostname}\n"));
     let hosts = fs::read_to_string("/etc/hosts").unwrap_or_default();
     let renamed: String = hosts
         .lines()
@@ -151,17 +145,9 @@ fn rename_host(hostname: &str) {
                     .iter()
                     .map(|word| if *word == old { hostname } else { word })
                     .collect();
-                format!(
-                    "{}	{}
-",
-                    words[0],
-                    names.join(" ")
-                )
+                format!("{}\t{}\n", words[0], names.join(" "))
             } else {
-                format!(
-                    "{line}
-"
-                )
+                format!("{line}\n")
             }
         })
         .collect();
@@ -177,10 +163,27 @@ pub(crate) fn reidentify() {
     new_host_keys();
 }
 
-fn new_machine_id() -> io::Result<()> {
+/// Gives the guest a machine id when the image has none (an empty
+/// `/etc/machine-id`, as images meant to boot systemd ship it). systemd
+/// would otherwise treat every boot as the first and may prompt on the
+/// console. The id lives in the writable layer, so it stays.
+pub(crate) fn ensure_machine_id() -> io::Result<()> {
+    const PATH: &str = "/etc/machine-id";
+    let current = fs::read_to_string(PATH).unwrap_or_default();
+    if current.trim().is_empty() {
+        fs::write(PATH, format!("{}\n", random_id()?))?;
+    }
+    Ok(())
+}
+
+fn random_id() -> io::Result<String> {
     let mut bytes = [0u8; 16];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    let id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn new_machine_id() -> io::Result<()> {
+    let id = random_id()?;
     for path in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
         // Only real files: dbus's is often a link to /etc/machine-id.
         let is_file = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());

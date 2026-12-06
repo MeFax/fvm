@@ -42,6 +42,9 @@ pub(crate) struct Spec {
     /// The bridge of a `bridge` VM; `None` for any bridge with a TAP device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) bridge: Option<String>,
+    /// Boots the image's systemd as PID 1.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) systemd: bool,
 }
 
 /// A shared folder as recorded.
@@ -276,6 +279,7 @@ impl Spec {
             tunnels: Vec::new(),
             shares,
             bridge,
+            systemd: spec.systemd,
         })
     }
 
@@ -359,6 +363,7 @@ impl Spec {
                 })
                 .collect(),
             bridge: self.bridge.clone().unwrap_or_default(),
+            systemd: self.systemd,
         }
     }
 }
@@ -469,15 +474,18 @@ mod tests {
             (spec.ttl_seconds, spec.idle_stop_seconds, spec.restart),
             (0, 0, Restart::No)
         );
+        assert!(!spec.systemd);
         let round = Spec::from_api(
             Spec {
                 restart: Restart::OnFailure,
+                systemd: true,
                 ..spec
             }
             .to_api(),
         )
         .expect("valid");
         assert_eq!(round.restart, Restart::OnFailure);
+        assert!(round.systemd);
     }
 
     #[test]

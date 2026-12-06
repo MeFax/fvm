@@ -11,6 +11,7 @@ fvm run --net none ubuntu -- ./suspicious   # no network device at all
 fvm run -p 8080:80 --capture out.pcap ubuntu # publish a port, record traffic
 
 fvm run -d --name lab debian                 # a persistent VM, like a VDS
+fvm run -d --name vds ubuntu-server          # a real server: systemd, SSH, services
 fvm shell lab                                # log in
 fvm exec lab -- apt-get install -y nmap      # run one command
 fvm cp ./sample lab:/root                    # copy in (and `lab:/path .` out)
@@ -72,6 +73,10 @@ fvm (CLI) ──gRPC over hybrid vsock──► fvm-agent (PID 1 in the guest)
 - **Terminals** are real pseudo-terminals in the guest. Size and resizes are
   forwarded, `TERM`/`COLORTERM` are passed through, and bytes are never
   interpreted, so colours and full-screen programs work.
+- **systemd** runs when asked (`--systemd`, or images labelled
+  `fvm.init=systemd` such as `ubuntu-server`): the agent hands PID 1 over to
+  it once it is up and keeps serving beside it, so services start by
+  themselves, as on a server.
 - **Exit codes** are the guest's: `127` when the command does not exist,
   `128 + n` when it is killed by signal `n`, `125` when fvm itself fails.
 

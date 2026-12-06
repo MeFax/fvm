@@ -70,6 +70,12 @@ pulled on first use; `fvm images --json` lists local ones and
 `fvm search --json WORDS` finds more. `fvm build -t NAME DIR` turns a
 Dockerfile into an image, in a VM.
 
+For a long-lived server where services must start by themselves (nginx,
+databases, Docker), use `ubuntu-server`: it boots systemd, so `systemctl`
+works. `--systemd` does the same for any image that has systemd. Wait for
+`fvm exec NAME -- systemctl is-system-running --wait` before relying on
+services.
+
 ## When something fails
 
 Run `fvm doctor --json`; every failed check carries a `fix`.

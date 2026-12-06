@@ -105,6 +105,7 @@ mod tests {
                 tunnels: Vec::new(),
                 shares: Vec::new(),
                 bridge: None,
+                systemd: false,
             },
             state: State::Stopped,
             created_unix: 1,

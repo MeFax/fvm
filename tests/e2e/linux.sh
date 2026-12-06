@@ -175,6 +175,26 @@ network_loss_is_reported() {
     fvm --json inspect netloss | grep -q 'network backend exited'
 }
 
+systemd_server() {
+    # The image asks for systemd itself (LABEL fvm.init=systemd).
+    fvm run -d --name srv --mem 1G -l e2e=1 ubuntu-server || return 1
+    local state _
+    for _ in $(seq 1 60); do
+        state=$(fvm exec srv -- systemctl is-system-running 2>/dev/null)
+        [[ $state == running ]] && break
+        sleep 1
+    done
+    if [[ $state != running ]]; then
+        echo "system state: $state"
+        fvm exec srv -- systemctl --failed --no-pager
+        return 1
+    fi
+    fvm exec srv -- systemctl is-active ssh.socket cron || return 1
+    # A clean power-off through systemd, not the kill after the grace time.
+    local start=$SECONDS
+    fvm stop srv && ((SECONDS - start < 20))
+}
+
 nothing_left_behind() {
     fvm rm -f --label e2e=1 >/dev/null
     sleep 1
@@ -200,6 +220,7 @@ check "shared folder, read-only" shared_folder
 check "build an image" build_an_image
 check "a daemon crash is survived" daemon_crash_is_survived
 check "a lost network is reported" network_loss_is_reported
+check "a systemd server boots and stops cleanly" systemd_server
 check "nothing left behind" nothing_left_behind
 
 echo

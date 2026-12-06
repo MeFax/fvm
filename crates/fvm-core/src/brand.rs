@@ -22,6 +22,10 @@ pub const ENV_PREFIX: &str = "FVM";
 /// Prefix of the kernel command line parameters the agent reads, e.g. `fvm.root=`.
 pub const CMDLINE_PREFIX: &str = "fvm.";
 
+/// Image label that asks fvm to boot the image a certain way:
+/// `LABEL fvm.init=systemd` makes every VM of it a `--systemd` one.
+pub const INIT_LABEL: &str = "fvm.init";
+
 /// GitHub repository whose releases `fvm update` installs.
 pub const REPOSITORY: &str = "MeFax/fvm";
 

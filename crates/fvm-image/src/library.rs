@@ -3,7 +3,7 @@
 //!
 //! Library names never shadow a Docker Hub name: `ubuntu` still means
 //! Docker Hub's `ubuntu`. Only names Docker Hub does not have (`kali`,
-//! `arch`) are expanded.
+//! `arch`, and fvm's own `ubuntu-server`) are expanded.
 
 use std::borrow::Cow;
 
@@ -36,6 +36,11 @@ pub const LIBRARY: &[LibraryImage] = &[
         about: "Ubuntu 26.04 LTS",
     },
     LibraryImage {
+        name: "ubuntu-server",
+        reference: "ghcr.io/mefax/ubuntu-server:latest",
+        about: "Ubuntu 24.04 as a server: boots systemd, with SSH, sudo and the usual tools",
+    },
+    LibraryImage {
         name: "debian:13",
         reference: "docker.io/library/debian:13",
         about: "Debian 13 (trixie)",
@@ -58,7 +63,11 @@ pub const LIBRARY: &[LibraryImage] = &[
 ];
 
 /// Short names Docker Hub lacks, and the repository each stands for.
-const ALIASES: &[(&str, &str)] = &[("arch", "archlinux"), ("kali", "kalilinux/kali-rolling")];
+const ALIASES: &[(&str, &str)] = &[
+    ("arch", "archlinux"),
+    ("kali", "kalilinux/kali-rolling"),
+    ("ubuntu-server", "ghcr.io/mefax/ubuntu-server"),
+];
 
 /// Expands a library short name, keeping any tag or digest:
 /// `kali` → `kalilinux/kali-rolling`, `arch:base` → `archlinux:base`.
@@ -83,6 +92,10 @@ mod tests {
         assert_eq!(expand("kali"), "kalilinux/kali-rolling");
         assert_eq!(expand("arch:base"), "archlinux:base");
         assert_eq!(expand("arch@sha256:abc"), "archlinux@sha256:abc");
+        assert_eq!(
+            expand("ubuntu-server:24.04"),
+            "ghcr.io/mefax/ubuntu-server:24.04"
+        );
         assert_eq!(
             expand("docker://kalilinux/kali-rolling"),
             "kalilinux/kali-rolling"

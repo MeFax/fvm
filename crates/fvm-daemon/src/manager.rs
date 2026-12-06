@@ -28,6 +28,8 @@ use crate::tunnels::Tunnels;
 
 /// How long a guest may take to power off before it is killed.
 const POWER_OFF_TIMEOUT: Duration = Duration::from_secs(5);
+/// The same for a guest running systemd, which stops its services first.
+const SYSTEMD_POWER_OFF_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to wait for the agent to accept a shutdown request.
 const SHUTDOWN_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Shortest unique id prefix accepted as a reference.
@@ -142,10 +144,11 @@ impl Manager {
         } else {
             spec.name.parse::<VmName>()?
         };
-        let spec = Spec::from_api(spec)?;
+        let mut spec = Spec::from_api(spec)?;
         if self.env.resolve_image(&spec.image).is_none() {
             return Err(DaemonError::UnknownImage(spec.image));
         }
+        spec.systemd |= self.env.image_wants_systemd(&spec.image);
         // Reserve the name before the slow part, so two creates cannot race.
         {
             let mut index = self.lock_index();
@@ -302,17 +305,27 @@ impl Manager {
         on_purpose: bool,
     ) -> Result<api::Vm, DaemonError> {
         let slot = self.resolve(reference)?;
-        let (agent, kill, mut stopped) = {
+        let (agent, kill, mut stopped, grace) = {
             let mut state = slot.state.lock().await;
             if on_purpose && !state.record.stopped_on_purpose {
                 state.record.stopped_on_purpose = true;
                 self.store.save(&state.record)?;
             }
+            let grace = if state.record.spec.systemd {
+                SYSTEMD_POWER_OFF_TIMEOUT
+            } else {
+                POWER_OFF_TIMEOUT
+            };
             let Some(run) = state.run.as_mut() else {
                 // Already down: stopping is idempotent.
                 return Ok(self.describe(&state.record, &Live::default()));
             };
-            let target = (run.live.agent.clone(), run.kill.take(), run.stopped.clone());
+            let target = (
+                run.live.agent.clone(),
+                run.kill.take(),
+                run.stopped.clone(),
+                grace,
+            );
             state.record.state = State::Stopping;
             self.store.save(&state.record)?;
             target
@@ -321,11 +334,7 @@ impl Manager {
         if !force && let Some(agent) = agent {
             request_shutdown(&agent).await;
         }
-        let grace = if force {
-            Duration::ZERO
-        } else {
-            POWER_OFF_TIMEOUT
-        };
+        let grace = if force { Duration::ZERO } else { grace };
         let powered_off = timeout(grace, crate::wait_until_true(&mut stopped))
             .await
             .is_ok();
@@ -818,6 +827,11 @@ impl Manager {
         state.run = None;
         let clean = matches!(exit, Ok(MachineExit { code: Some(0) }));
         let asked_to_stop = state.record.state == State::Stopping;
+        // `reboot` inside the VM. Cloud Hypervisor restarts the guest in
+        // place; Hyper-V stops it (StopOnReset), so it is started again
+        // here.
+        let rebooted =
+            clean && !asked_to_stop && guest_restarted(&self.store.vm_dir(id).join("console.log"));
         if asked_to_stop || clean {
             state.record.state = State::Stopped;
         } else {
@@ -844,11 +858,12 @@ impl Manager {
             tracing::warn!(vm = %state.record.name, %err, "cannot save the VM record");
         }
         let restart = !asked_to_stop
-            && match state.record.spec.restart {
-                Restart::No => false,
-                Restart::OnFailure => state.record.state == State::Failed,
-                Restart::Always => true,
-            };
+            && (rebooted
+                || match state.record.spec.restart {
+                    Restart::No => false,
+                    Restart::OnFailure => state.record.state == State::Failed,
+                    Restart::Always => true,
+                });
         if restart {
             let ran = now_unix().saturating_sub(state.record.started_unix);
             if u64::try_from(ran).unwrap_or(0) >= STABLE_RUN.as_secs() {
@@ -1020,6 +1035,52 @@ impl Manager {
 }
 
 /// Owns a running VM's hypervisor and network until the VM stops.
+/// Whether the guest's kernel last said it is restarting, rather than
+/// powering off, on the console in `console_log`. A panic restarts without
+/// saying so, and stays a stop.
+fn guest_restarted(console_log: &std::path::Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 8 * 1024;
+    let Ok(mut file) = std::fs::File::open(console_log) else {
+        return false;
+    };
+    let length = file.metadata().map_or(0, |meta| meta.len());
+    let mut tail = Vec::new();
+    if file
+        .seek(SeekFrom::Start(length.saturating_sub(TAIL)))
+        .is_err()
+        || file.read_to_end(&mut tail).is_err()
+    {
+        return false;
+    }
+    last_power_event(&tail) == Some(PowerEvent::Restart)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PowerEvent {
+    Restart,
+    PowerOff,
+}
+
+/// The last of the kernel's restart and power-off messages in `console`.
+/// It prints them at emergency level, so `quiet` does not hide them.
+fn last_power_event(console: &[u8]) -> Option<PowerEvent> {
+    let find = |needle: &[u8]| {
+        console
+            .windows(needle.len())
+            .rposition(|window| window == needle)
+    };
+    match (
+        find(b"reboot: Restarting system"),
+        find(b"reboot: Power down"),
+    ) {
+        (Some(restart), Some(off)) if off > restart => Some(PowerEvent::PowerOff),
+        (Some(_), _) => Some(PowerEvent::Restart),
+        (None, Some(_)) => Some(PowerEvent::PowerOff),
+        (None, None) => None,
+    }
+}
+
 async fn supervise(
     manager: Weak<Manager>,
     id: String,
@@ -1166,4 +1227,23 @@ fn now_unix() -> i64 {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_kernels_last_word_decides_between_reboot_and_power_off() {
+        let restart =
+            b"[  OK  ] Reached target reboot.target\r\n[   9.1] reboot: Restarting system\r\n";
+        assert_eq!(last_power_event(restart), Some(PowerEvent::Restart));
+        let off = b"[   2.0] reboot: Power down\r\n";
+        assert_eq!(last_power_event(off), Some(PowerEvent::PowerOff));
+        // Cloud Hypervisor restarts in place: an older restart, then a
+        // power-off, is a power-off.
+        let both = [restart.as_slice(), off.as_slice()].concat();
+        assert_eq!(last_power_event(&both), Some(PowerEvent::PowerOff));
+        assert_eq!(last_power_event(b"Kernel panic - not syncing"), None);
+    }
 }

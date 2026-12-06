@@ -188,6 +188,7 @@ class Fvm:
         ttl: Optional[str] = None,
         idle_stop: Optional[str] = None,
         restart: Optional[str] = None,
+        systemd: bool = False,
         env: Optional[Mapping[str, str]] = None,
         workdir: Optional[str] = None,
         user: Optional[str] = None,
@@ -216,6 +217,8 @@ class Fvm:
             args += ["-v", volume]
         for key, value in (labels or {}).items():
             args += ["-l", f"{key}={value}"]
+        if systemd:
+            args.append("--systemd")
         if detach:
             return Vm(self, self._json(args + ["--detach", image]))
         if command is None:

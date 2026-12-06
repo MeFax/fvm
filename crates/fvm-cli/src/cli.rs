@@ -225,6 +225,12 @@ pub(crate) struct ResourceArgs {
     /// Attach a label (KEY=VALUE), e.g. to clean up VMs by owner. Repeatable.
     #[arg(short, long = "label", value_name = "KEY=VALUE")]
     pub(crate) labels: Vec<String>,
+
+    /// Boot the image's systemd, like a server: services start by
+    /// themselves and `systemctl` works. Needs an image with systemd, such
+    /// as ubuntu-server.
+    #[arg(long)]
+    pub(crate) systemd: bool,
 }
 
 #[derive(Debug, Default, Args)]

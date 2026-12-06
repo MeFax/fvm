@@ -207,6 +207,9 @@ message VmSpec {
   // With NETWORK_MODE_BRIDGE: the bridge; empty for any bridge that has a
   // TAP device for this user.
   string bridge = 16;
+  // Boot the image's systemd as PID 1, like a server: services start by
+  // themselves and `systemctl` works. Needs an image with systemd.
+  bool systemd = 17;
 }
 
 message Share {

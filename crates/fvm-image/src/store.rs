@@ -84,6 +84,13 @@ impl ImageStore {
         dev.is_file().then_some(dev)
     }
 
+    /// A label of a pulled or built image, as its Dockerfile's `LABEL` set it.
+    pub fn label(&self, name: &str, key: &str) -> Option<String> {
+        let (_, _, _, config) = self.image_parts(name)?;
+        let config: serde_json::Value = serde_json::from_slice(&config).ok()?;
+        config["config"]["Labels"][key].as_str().map(str::to_owned)
+    }
+
     /// Every local image, pulled ones first.
     pub fn list(&self) -> Vec<ImageInfo> {
         let mut images: Vec<ImageInfo> = self

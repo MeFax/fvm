@@ -4,6 +4,7 @@ use std::ffi::CStr;
 use std::fs;
 use std::io;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustix::mount::{MountFlags, mount, mount_move};
 
@@ -22,11 +23,49 @@ mod staging {
 /// report what a workload changed. Relative to the new root.
 const LAYERS_DIR: &str = "/run/fvm";
 
+/// systemd binaries, in the order they are tried.
+const SYSTEMD: [&CStr; 2] = [c"/usr/lib/systemd/systemd", c"/lib/systemd/systemd"];
+
+/// Whether systemd is, or is about to be, PID 1. Set before the server
+/// forks, so the server sees it too.
+static UNDER_SYSTEMD: AtomicBool = AtomicBool::new(false);
+
+/// Whether systemd runs the guest; the server then asks it to power off
+/// rather than doing it itself.
+pub(crate) fn under_systemd() -> bool {
+    UNDER_SYSTEMD.load(Ordering::Relaxed)
+}
+
+/// The signal that makes systemd power off: `SIGRTMIN+4` as systemd counts,
+/// from glibc's `SIGRTMIN` (34). Not `libc::SIGRTMIN() + 4`: musl, which the
+/// agent is built with, reserves one more real-time signal, and its
+/// `SIGRTMIN+4` is systemd's `SIGRTMIN+5`, reboot.
+const SYSTEMD_POWER_OFF: libc::c_int = 34 + 4;
+
+/// Asks systemd to stop its services and power off, what `systemctl
+/// poweroff` amounts to; powers off directly if it cannot.
+pub(crate) fn ask_systemd_to_power_off() {
+    // SAFETY: plain kill(2) on PID 1 with a valid signal number.
+    if unsafe { libc::kill(1, SYSTEMD_POWER_OFF) } != 0 {
+        eprintln!(
+            "fvm-agent: cannot ask systemd to power off: {}",
+            io::Error::last_os_error()
+        );
+        power_off();
+    }
+}
+
 /// Runs as PID 1. Never returns while the VM is up.
 pub(crate) fn run() -> ExitCode {
-    if let Err(err) = prepare() {
-        eprintln!("fvm-agent: boot failed: {err}");
-        power_off();
+    let systemd = match prepare() {
+        Ok(systemd) => systemd,
+        Err(err) => {
+            eprintln!("fvm-agent: boot failed: {err}");
+            power_off();
+        }
+    };
+    if systemd.is_some() {
+        UNDER_SYSTEMD.store(true, Ordering::Relaxed);
     }
 
     // Block every signal before forking. This process then waits for them
@@ -49,8 +88,28 @@ pub(crate) fn run() -> ExitCode {
             }
             crate::server::run()
         }
-        server => reap_forever(server, &blocked),
+        server => match systemd {
+            Some(systemd) => hand_over(systemd, server, &blocked),
+            None => reap_forever(server, &blocked),
+        },
     }
+}
+
+/// Replaces this process with systemd, which keeps PID 1 and adopts the
+/// running server. Only if that fails does the agent stay PID 1.
+fn hand_over(systemd: &CStr, server: libc::pid_t, blocked: &signals::Blocked) -> ! {
+    signals::restore(blocked);
+    let argv = [systemd.as_ptr(), std::ptr::null()];
+    // SAFETY: a NUL-terminated path and a NULL-terminated argv; execv only
+    // returns on failure.
+    unsafe { libc::execv(systemd.as_ptr(), argv.as_ptr()) };
+    eprintln!(
+        "fvm-agent: cannot start {}: {}; the agent stays PID 1",
+        systemd.to_string_lossy(),
+        io::Error::last_os_error()
+    );
+    let blocked = signals::block_all();
+    reap_forever(server, &blocked)
 }
 
 /// Flushes file systems and powers the VM off.
@@ -69,7 +128,9 @@ pub(crate) fn power_off() -> ! {
 /// something else changes them.
 pub(crate) const OWN_FILES: &[&str] = &["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"];
 
-fn prepare() -> io::Result<()> {
+/// Sets the guest up; returns the systemd to hand PID 1 to, when the host
+/// asked for one and the image has it.
+fn prepare() -> io::Result<Option<&'static CStr>> {
     mount_api_filesystems()?;
     let params = BootParams::from_cmdline(&fs::read_to_string("/proc/cmdline")?);
     match &params.root {
@@ -93,9 +154,25 @@ fn prepare() -> io::Result<()> {
     } else {
         crate::net::configure(params.network.as_ref());
     }
+    let systemd = if params.systemd { find_systemd() } else { None };
+    if params.systemd && systemd.is_none() {
+        eprintln!("fvm-agent: --systemd, but the image has no systemd; the agent stays PID 1");
+    }
+    if systemd.is_some()
+        && let Err(err) = crate::snapshot::ensure_machine_id()
+    {
+        eprintln!("fvm-agent: cannot write a machine id: {err}");
+    }
     // `Diff` should not report the agent's own housekeeping.
     crate::files::remember_own_files(OWN_FILES);
-    Ok(())
+    Ok(systemd)
+}
+
+fn find_systemd() -> Option<&'static CStr> {
+    SYSTEMD.into_iter().find(|path| {
+        path.to_str()
+            .is_ok_and(|path| std::path::Path::new(path).is_file())
+    })
 }
 
 fn mount_api_filesystems() -> io::Result<()> {
@@ -266,6 +343,9 @@ fn reap_forever(server: libc::pid_t, blocked: &signals::Blocked) -> ! {
                 }
             },
             libc::SIGTERM | libc::SIGINT | libc::SIGPWR => power_off(),
+            // What the server sends systemd; reaches the agent only when
+            // systemd could not take over.
+            SYSTEMD_POWER_OFF => power_off(),
             _ => {}
         }
     }
