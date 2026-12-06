@@ -788,14 +788,14 @@ dependencies = [
 
 [[package]]
 name = "fvm-9p"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "fvm-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "fvm-core",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-assets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hex",
  "reqwest",
@@ -827,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "fvm-assets",
@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "directories",
@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-daemon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "fvm-9p",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-disk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "tar",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-driver-chv"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "fvm-core",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-driver-hcs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -936,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-image"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "fvm-core",
@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fvm-core",
  "fvm-windows",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "prost",
  "protoc-bin-vendored",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-term"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossterm",
  "tokio",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-transport"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "fvm-core",
@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "fvm-windows"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "tokio",
@@ -3518,7 +3518,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",

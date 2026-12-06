@@ -37,7 +37,7 @@ host kernel. A full `fvm run alpine -- true` cycle (boot, run, power off, clean
 up) takes about 175 ms on Linux, about 115 ms once a memory template of that
 kind of VM exists, and 1.2 s on Windows.
 
-> Status: early development; 0.1.0 is the first release. x86_64 Linux and Windows 11 hosts.
+> Status: early development. x86_64 Linux and Windows 11 hosts.
 
 ## Install
 
