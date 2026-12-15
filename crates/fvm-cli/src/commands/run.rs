@@ -168,6 +168,7 @@ fn resource_spec(resources: &ResourceArgs) -> Result<api::VmSpec, CliError> {
         .into(),
         bridge: resources.bridge.clone().unwrap_or_default(),
         systemd: resources.systemd,
+        nested: resources.nested,
         ports: resources
             .publish
             .iter()

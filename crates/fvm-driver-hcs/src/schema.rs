@@ -30,6 +30,8 @@ pub struct VmConfig {
     pub console_pipe: String,
     /// Who may bind and connect Hyper-V sockets of this VM, as SDDL.
     pub hvsock_sddl: String,
+    /// Expose VT-x or AMD-V to the guest (nested virtualization).
+    pub nested: bool,
 }
 
 /// One VHD or VHDX attached over SCSI.
@@ -84,7 +86,10 @@ pub fn document(config: &VmConfig) -> String {
                     size_in_mb: config.memory_mib.div_ceil(2) * 2,
                     allow_overcommit: true,
                 },
-                processor: Processor { count: config.cpus },
+                processor: Processor {
+                    count: config.cpus,
+                    expose_virtualization_extensions: config.nested,
+                },
             },
             devices: Devices {
                 scsi: BTreeMap::from([("0".to_owned(), Scsi { attachments })]),
@@ -164,6 +169,8 @@ struct Memory {
 #[serde(rename_all = "PascalCase")]
 struct Processor {
     count: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    expose_virtualization_extensions: bool,
 }
 
 #[derive(Serialize)]
@@ -232,6 +239,7 @@ mod tests {
             ],
             console_pipe: r"\\.\pipe\fvm-x-console".into(),
             hvsock_sddl: hvsock_sddl("S-1-5-21-1-2-3-1001"),
+            nested: false,
         }
     }
 
@@ -258,6 +266,22 @@ mod tests {
         assert_eq!(
             vm["Devices"]["HvSocket"]["HvSocketConfig"]["DefaultConnectSecurityDescriptor"],
             "D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)"
+        );
+    }
+
+    #[test]
+    fn nested_virtualization_is_asked_for_only_when_wanted() {
+        let plain: serde_json::Value = serde_json::from_str(&document(&config())).expect("json");
+        let processor = &plain["VirtualMachine"]["ComputeTopology"]["Processor"];
+        assert!(processor.get("ExposeVirtualizationExtensions").is_none());
+        let nested = VmConfig {
+            nested: true,
+            ..config()
+        };
+        let value: serde_json::Value = serde_json::from_str(&document(&nested)).expect("json");
+        assert_eq!(
+            value["VirtualMachine"]["ComputeTopology"]["Processor"]["ExposeVirtualizationExtensions"],
+            true
         );
     }
 

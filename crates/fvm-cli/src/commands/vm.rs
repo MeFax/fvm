@@ -318,6 +318,7 @@ pub(crate) async fn set(args: SetArgs, json: bool) -> Result<ExitCode, CliError>
             }),
             set_labels: parse_labels(&args.labels)?,
             remove_labels: args.unlabels,
+            nested: args.nested,
         })
         .await
         .map_err(CliError::daemon("change the VM"))?

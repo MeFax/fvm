@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, watch};
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-use crate::broker::{API_VERSION, PIPE};
+use crate::broker::{API_VERSION, FEATURE_NESTED, PIPE, dev_pipe};
 
 const CONSOLE_LOG: &str = "console.log";
 
@@ -25,9 +25,19 @@ const CONSOLE_LOG: &str = "console.log";
 #[derive(Debug, Default)]
 pub struct HcsDriver;
 
+/// What the broker service says about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceInfo {
+    /// fvm version of the service.
+    pub version: String,
+    /// Whether it can expose virtualization extensions (`--nested`).
+    pub nested: bool,
+}
+
 impl HcsDriver {
-    /// Whether the broker answers, and with which version; for `doctor`.
-    pub async fn probe() -> Result<String, DriverError> {
+    /// Whether the broker answers, with which version and features; for
+    /// `doctor`, and before a VM that needs a feature.
+    pub async fn probe() -> Result<ServiceInfo, DriverError> {
         let mut client = connect().await?;
         let hello = client
             .hello(HelloRequest {
@@ -42,19 +52,30 @@ impl HcsDriver {
                 hello.api_version
             )));
         }
-        Ok(hello.version)
+        Ok(ServiceInfo {
+            nested: hello
+                .features
+                .iter()
+                .any(|feature| feature == FEATURE_NESTED),
+            version: hello.version,
+        })
     }
 }
 
 async fn connect() -> Result<BrokerClient<Channel>, DriverError> {
     let channel = Endpoint::from_static("http://broker")
         .connect_with_connector(service_fn(|_: Uri| async {
-            let pipe = fvm_windows::pipe::connect(PIPE).await?;
             // Only the service may answer: it runs in session 0, where no
             // user can start a process to impersonate it. A broker run by
             // hand for development (scripts/dev-broker.ps1) is in the user's
-            // session; FVM_DEV_BROKER=1 accepts it.
+            // session; FVM_DEV_BROKER=1 accepts it, on its own pipe if it
+            // has one.
             let dev = std::env::var_os(fvm_core::brand::env_var("DEV_BROKER")).is_some();
+            let name = dev
+                .then(dev_pipe)
+                .flatten()
+                .unwrap_or_else(|| PIPE.to_owned());
+            let pipe = fvm_windows::pipe::connect(&name).await?;
             if !dev && fvm_windows::pipe::server_session(&pipe)? != 0 {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
@@ -82,6 +103,30 @@ impl Driver for HcsDriver {
     async fn launch(&self, spec: LaunchSpec) -> Result<Box<dyn Machine>, DriverError> {
         std::fs::create_dir_all(&spec.log_dir)?;
         std::fs::create_dir_all(&spec.state_dir)?;
+        if spec.nested {
+            // An older service would quietly leave the extensions out.
+            let service = Self::probe().await?;
+            if !service.nested {
+                return Err(DriverError::InvalidSpec(format!(
+                    "--nested: the fvm service (fvm {}) predates nested virtualization; \
+                     update it with `fvm service install`",
+                    service.version
+                )));
+            }
+        }
+        // Hyper-V refuses nested virtualization in a few setups; say so
+        // rather than leave a bare HCS error.
+        let explain = |message: String| {
+            if spec.nested {
+                format!(
+                    "{message} (--nested: Hyper-V could not give this VM VT-x or AMD-V; \
+                     it needs Windows 11 on an Intel or AMD processor, and Windows itself \
+                     not running in a VM that hides them)"
+                )
+            } else {
+                message
+            }
+        };
         let config = VmConfig {
             id: spec.id.to_string(),
             cpus: spec.cpus,
@@ -99,6 +144,7 @@ impl Driver for HcsDriver {
                     })
                 })
                 .collect::<Result<_, DriverError>>()?,
+            nested: spec.nested,
         };
 
         let mut client = connect().await?;
@@ -112,7 +158,7 @@ impl Driver for HcsDriver {
         let mut events = client
             .run(tokio_stream::wrappers::ReceiverStream::new(input_rx))
             .await
-            .map_err(|status| DriverError::InvalidSpec(status.message().to_owned()))?
+            .map_err(|status| DriverError::InvalidSpec(explain(status.message().to_owned())))?
             .into_inner();
 
         let console_log = spec.log_dir.join(CONSOLE_LOG);
@@ -125,7 +171,9 @@ impl Driver for HcsDriver {
                         let _ = console.write_all(&bytes);
                     }
                     Some(Event::Exited(exited)) => {
-                        return Err(DriverError::Io(std::io::Error::other(exited.reason)));
+                        return Err(DriverError::Io(std::io::Error::other(explain(
+                            exited.reason,
+                        ))));
                     }
                     None => {}
                 },
@@ -135,9 +183,9 @@ impl Driver for HcsDriver {
                     )));
                 }
                 Err(status) => {
-                    return Err(DriverError::Io(std::io::Error::other(
+                    return Err(DriverError::Io(std::io::Error::other(explain(
                         status.message().to_owned(),
-                    )));
+                    ))));
                 }
             }
         };

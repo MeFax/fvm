@@ -508,6 +508,9 @@ impl Manager {
                 return Err(invalid("a VM removed when it stops cannot be restarted"));
             }
         }
+        if let Some(nested) = request.nested {
+            spec.nested = nested;
+        }
         for key in &request.remove_labels {
             spec.labels.remove(key);
         }

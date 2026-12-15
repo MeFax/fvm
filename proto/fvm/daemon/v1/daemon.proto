@@ -125,6 +125,8 @@ message UpdateVmRequest {
   optional RestartPolicy restart = 7;
   map<string, string> set_labels = 8;
   repeated string remove_labels = 9;
+  // Nested virtualization, from the next start on.
+  optional bool nested = 10;
 }
 
 message PortRequest {
@@ -210,6 +212,9 @@ message VmSpec {
   // Boot the image's systemd as PID 1, like a server: services start by
   // themselves and `systemctl` works. Needs an image with systemd.
   bool systemd = 17;
+  // Show the guest the CPU's virtualization extensions (VT-x or AMD-V), so
+  // it can run KVM itself: Android emulators, QEMU, VMs in the VM.
+  bool nested = 18;
 }
 
 message Share {

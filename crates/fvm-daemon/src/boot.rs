@@ -321,6 +321,7 @@ pub(crate) async fn boot(
         cmdline,
         disks,
         network: attachment,
+        nested: record.spec.nested,
         shares: record.spec.shares.iter().map(Share::from).collect(),
         state_dir: runtime_dir,
         log_dir: data_dir,
@@ -400,6 +401,8 @@ fn template_kind(
         || !record.spec.shares.is_empty()
         || record.reidentify
         || record.spec.systemd
+        // A nested guest's virtualization state is not worth snapshotting.
+        || record.spec.nested
     {
         return None;
     }

@@ -45,6 +45,9 @@ pub(crate) struct Spec {
     /// Boots the image's systemd as PID 1.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) systemd: bool,
+    /// Shows the guest the CPU's virtualization extensions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) nested: bool,
 }
 
 /// A shared folder as recorded.
@@ -280,6 +283,7 @@ impl Spec {
             shares,
             bridge,
             systemd: spec.systemd,
+            nested: spec.nested,
         })
     }
 
@@ -364,6 +368,7 @@ impl Spec {
                 .collect(),
             bridge: self.bridge.clone().unwrap_or_default(),
             systemd: self.systemd,
+            nested: self.nested,
         }
     }
 }
@@ -479,6 +484,7 @@ mod tests {
             Spec {
                 restart: Restart::OnFailure,
                 systemd: true,
+                nested: true,
                 ..spec
             }
             .to_api(),
@@ -486,6 +492,7 @@ mod tests {
         .expect("valid");
         assert_eq!(round.restart, Restart::OnFailure);
         assert!(round.systemd);
+        assert!(round.nested);
     }
 
     #[test]

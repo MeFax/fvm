@@ -67,6 +67,47 @@ const VIRTIOFSD_PATHS: [&str; 3] = [
     "/usr/lib/qemu/virtiofsd",
 ];
 
+/// Why guests cannot run KVM on this host, and how to change that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NestedOff {
+    /// What is missing.
+    pub reason: String,
+    /// What to run about it.
+    pub fix: String,
+}
+
+impl std::fmt::Display for NestedOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}; {}", self.reason, self.fix)
+    }
+}
+
+/// Checks that this host's KVM lets guests run KVM themselves: the `nested`
+/// parameter of kvm_intel or kvm_amd. Returns the module that allows it.
+pub fn host_allows_nested() -> Result<&'static str, NestedOff> {
+    for module in ["kvm_intel", "kvm_amd"] {
+        let Ok(value) = std::fs::read_to_string(format!("/sys/module/{module}/parameters/nested"))
+        else {
+            continue;
+        };
+        return if matches!(value.trim(), "Y" | "y" | "1") {
+            Ok(module)
+        } else {
+            Err(NestedOff {
+                reason: format!("{module} has nested virtualization off"),
+                fix: format!(
+                    "echo 'options {module} nested=1' | sudo tee /etc/modprobe.d/kvm-nested.conf, \
+                     then reboot (or, with no VM running: sudo modprobe -r {module} && sudo modprobe {module})"
+                ),
+            })
+        };
+    }
+    Err(NestedOff {
+        reason: "neither kvm_intel nor kvm_amd is loaded".to_owned(),
+        fix: "load the one for your processor: sudo modprobe kvm_intel (or kvm_amd)".to_owned(),
+    })
+}
+
 /// Whether the virtiofsd at `binary` can share a folder read-only
 /// (`--readonly`, virtiofsd 1.11 and newer).
 pub fn virtiofsd_shares_read_only(binary: &Path) -> bool {
@@ -242,6 +283,10 @@ impl Driver for CloudHypervisor {
     async fn launch(&self, spec: LaunchSpec) -> Result<Box<dyn Machine>, DriverError> {
         tokio::fs::create_dir_all(&spec.state_dir).await?;
         tokio::fs::create_dir_all(&spec.log_dir).await?;
+        if spec.nested {
+            host_allows_nested()
+                .map_err(|why| DriverError::InvalidSpec(format!("--nested: {why}")))?;
+        }
         let vmm_log = File::create(spec.log_dir.join(file::VMM_LOG))?;
         let args = arguments(&spec)?;
         let helpers = self.start_shares(&spec).await?;
@@ -534,7 +579,12 @@ fn arguments(spec: &LaunchSpec) -> Result<Vec<OsString>, DriverError> {
     push("--kernel", spec.kernel.clone().into());
     push("--initramfs", spec.initramfs.clone().into());
     push("--cmdline", cmdline.into());
-    push("--cpus", format!("boot={}", spec.cpus).into());
+    // Guests see VT-x or AMD-V only when asked for (--nested).
+    let nested = if spec.nested { "on" } else { "off" };
+    push(
+        "--cpus",
+        format!("boot={},nested={nested}", spec.cpus).into(),
+    );
     // vhost-user backends (passt, virtiofsd) work directly on guest
     // memory, so it must be shared.
     let vhost_user_net = matches!(spec.network, Some(NetworkAttachment::VhostUser { .. }));
@@ -686,6 +736,7 @@ mod tests {
                 read_only: true,
             }],
             network: None,
+            nested: false,
             shares: Vec::new(),
             state_dir: "/run/vm".into(),
             log_dir: "/data/vm".into(),
@@ -703,7 +754,7 @@ mod tests {
     #[test]
     fn builds_a_direct_boot_command_line() {
         let args = arguments(&spec()).expect("valid spec");
-        assert_eq!(value_of(&args, "--cpus"), Some("boot=2"));
+        assert_eq!(value_of(&args, "--cpus"), Some("boot=2,nested=off"));
         assert_eq!(value_of(&args, "--memory"), Some("size=1024M"));
         assert_eq!(
             value_of(&args, "--disk"),

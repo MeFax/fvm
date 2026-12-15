@@ -41,6 +41,10 @@ pub(crate) struct VmView {
     pub(crate) shares: Vec<String>,
     /// Ports forwarded through the agent, as `HOST:GUEST`.
     pub(crate) forwards: Vec<String>,
+    /// Boots the image's systemd.
+    pub(crate) systemd: bool,
+    /// Sees the CPU's virtualization extensions.
+    pub(crate) nested: bool,
 }
 
 impl From<&api::Vm> for VmView {
@@ -115,6 +119,8 @@ impl From<&api::Vm> for VmView {
                 .iter()
                 .map(|port| format!("{}:{}", port.host_port, port.guest_port))
                 .collect(),
+            systemd: spec.systemd,
+            nested: spec.nested,
         }
     }
 }

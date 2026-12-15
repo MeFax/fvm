@@ -36,6 +36,9 @@ pub struct LaunchSpec {
     pub disks: Vec<Disk>,
     /// Network device; `None` means the guest has no network interface.
     pub network: Option<NetworkAttachment>,
+    /// Show the guest the CPU's virtualization extensions (VT-x or AMD-V),
+    /// so it can run KVM itself.
+    pub nested: bool,
     /// Host folders to share, in order; the `n`th one has the device tag
     /// [`Share::tag(n)`](crate::share::Share::tag).
     pub shares: Vec<crate::share::Share>,

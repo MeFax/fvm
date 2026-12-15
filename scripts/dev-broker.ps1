@@ -6,10 +6,15 @@
 # runs elevated. This broker runs in your session, not session 0 like the
 # service, so start the daemon with FVM_DEV_BROKER=1 to accept it.
 #
+# -Pipe serves another pipe than the service's, so both can run: give the
+# daemon the same name in FVM_BROKER_PIPE, next to FVM_DEV_BROKER=1.
+#
 #   Start-Process pwsh -Verb RunAs -ArgumentList '-NoExit', '-File', 'scripts\dev-broker.ps1'
+#   ... -File scripts\dev-broker.ps1 -Pipe '\\.\pipe\fvm-broker-dev'
 
 param(
-    [string]$Root = (Join-Path $PSScriptRoot '..\..\.fvm-dev')
+    [string]$Root = (Join-Path $PSScriptRoot '..\..\.fvm-dev'),
+    [string]$Pipe = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +29,7 @@ $RunDir = Join-Path $Root 'run'
 $Log = Join-Path $Root 'broker.log'
 New-Item -ItemType Directory -Force (Split-Path $Stage), $RunDir | Out-Null
 
+if ($Pipe) { $env:FVM_BROKER_PIPE = $Pipe }
 $process = $null
 $stamp = $null
 Write-Host "fvm dev broker: watching $Stage (log: $Log)"

@@ -509,6 +509,7 @@ fvm/
 - [x] `--json` her yerde, harici komut eklentileri (`fvm-NAME`), `skills/fvm/SKILL.md`
 - [x] Kendi çekirdek derlememiz (`fvm-images`, 6.18.66). fvm-images sürümleri private olduğu için `fvm setup` henüz Cloud Hypervisor'ın çekirdeğini indiriyor
 - [x] Tam sistem modu (§7.4): `--systemd` ya da imajdaki `fvm.init=systemd` etiketi ajandan sonra PID 1'i systemd'ye devreder; `ubuntu-server` imajı (fvm-images, ghcr.io/mefax/ubuntu-server) SSH, sudo ve araçlarla VDS gibi açılır
+- [x] İç içe sanallaştırma: `--nested` (ve `fvm set --nested on|off`) misafire VT-x/AMD-V ve `/dev/kvm` verir; Linux'ta Cloud Hypervisor `nested=on`, Windows'ta HCS `ExposeVirtualizationExtensions`. fvm çekirdeği 6.18.68'den itibaren KVM ve binder içerir ve Linux host'larda da varsayılan çekirdektir
 
 ### Faz 2: Windows + pentest
 - [x] HCS sürücüsü (ADR 0009, 0011), `fvmd` Windows servisi, gvproxy over hvsock. Kalan: imzalı binary

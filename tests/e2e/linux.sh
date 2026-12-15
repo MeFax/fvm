@@ -195,6 +195,19 @@ systemd_server() {
     fvm stop srv && ((SECONDS - start < 20))
 }
 
+nested_virtualization() {
+    if ! fvm doctor | grep -q '^ok    nested'; then
+        echo "skipped: this host's KVM does not allow nested virtualization"
+        return 0
+    fi
+    # KVM and binder inside the guest with --nested; no KVM without it.
+    fvm run --nested --net none alpine -- sh -c \
+        'test -c /dev/kvm && grep -q -w -e vmx -e svm /proc/cpuinfo &&
+         mkdir -p /dev/binderfs && mount -t binder binder /dev/binderfs &&
+         test -e /dev/binderfs/binder' &&
+        ! fvm run --net none alpine -- test -e /dev/kvm
+}
+
 nothing_left_behind() {
     fvm rm -f --label e2e=1 >/dev/null
     sleep 1
@@ -221,6 +234,7 @@ check "build an image" build_an_image
 check "a daemon crash is survived" daemon_crash_is_survived
 check "a lost network is reported" network_loss_is_reported
 check "a systemd server boots and stops cleanly" systemd_server
+check "nested virtualization" nested_virtualization
 check "nothing left behind" nothing_left_behind
 
 echo

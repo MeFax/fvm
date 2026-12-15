@@ -76,6 +76,11 @@ works. `--systemd` does the same for any image that has systemd. Wait for
 `fvm exec NAME -- systemctl is-system-running --wait` before relying on
 services.
 
+`--nested` gives the VM `/dev/kvm` (VT-x or AMD-V), for Android emulators,
+QEMU or Waydroid inside it; the guest kernel also has binder
+(`mount -t binder binder /dev/binderfs`). `fvm doctor --json` reports
+whether the host allows it (the `nested` check).
+
 ## When something fails
 
 Run `fvm doctor --json`; every failed check carries a `fix`.

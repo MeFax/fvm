@@ -106,6 +106,7 @@ mod tests {
                 shares: Vec::new(),
                 bridge: None,
                 systemd: false,
+                nested: false,
             },
             state: State::Stopped,
             created_unix: 1,

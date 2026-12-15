@@ -231,6 +231,12 @@ pub(crate) struct ResourceArgs {
     /// as ubuntu-server.
     #[arg(long)]
     pub(crate) systemd: bool,
+
+    /// Let the VM run VMs itself: it sees the CPU's VT-x or AMD-V and gets
+    /// /dev/kvm, for Android emulators, QEMU or Waydroid. Needs a host that
+    /// allows nested virtualization (`fvm doctor` says).
+    #[arg(long)]
+    pub(crate) nested: bool,
 }
 
 #[derive(Debug, Default, Args)]
@@ -357,6 +363,10 @@ pub(crate) struct SetArgs {
     /// Remove a label. Repeatable.
     #[arg(long = "unlabel", value_name = "KEY")]
     pub(crate) unlabels: Vec<String>,
+
+    /// Nested virtualization (see `fvm run --nested`), from the next start.
+    #[arg(long, value_name = "on|off", value_parser = clap::builder::BoolishValueParser::new())]
+    pub(crate) nested: Option<bool>,
 }
 
 /// A duration, or `none` (0) to switch a timer off.

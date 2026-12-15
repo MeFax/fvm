@@ -80,16 +80,22 @@ pub(crate) async fn setup(json: bool) -> Result<ExitCode, CliError> {
 
 pub(crate) async fn doctor(json: bool) -> Result<ExitCode, CliError> {
     let paths = Paths::discover()?;
+    #[cfg(windows)]
+    let service = fvm_driver_hcs::HcsDriver::probe().await;
     let checks = vec![
         check_platform(),
         check_hypervisor(),
         #[cfg(windows)]
-        check_service().await,
+        check_service(&service),
         check_assets(&paths),
         check_network(&paths),
         #[cfg(target_os = "linux")]
         check_shares(),
         check_egress(),
+        #[cfg(target_os = "linux")]
+        check_nested(),
+        #[cfg(windows)]
+        check_nested(&service),
         check_space(&paths),
         check_daemon(&paths).await,
     ];
@@ -287,11 +293,75 @@ fn check_hypervisor() -> Check {
 
 /// The broker service boots VMs; without it nothing runs.
 #[cfg(windows)]
-async fn check_service() -> Check {
-    match fvm_driver_hcs::HcsDriver::probe().await {
-        Ok(version) => Check::new("service", Status::Ok, format!("running (fvm {version})")),
+fn check_service(
+    service: &Result<fvm_driver_hcs::ServiceInfo, fvm_core::driver::DriverError>,
+) -> Check {
+    match service {
+        Ok(service) => Check::new(
+            "service",
+            Status::Ok,
+            format!("running (fvm {})", service.version),
+        ),
         Err(err) => Check::new("service", Status::Fail, err.to_string())
             .fix("fvm service install (asks for administrator rights once)"),
+    }
+}
+
+/// `--nested` needs the service to ask Hyper-V for it, and an Intel or AMD
+/// processor; whether Hyper-V agrees shows only when a VM starts.
+#[cfg(windows)]
+fn check_nested(
+    service: &Result<fvm_driver_hcs::ServiceInfo, fvm_core::driver::DriverError>,
+) -> Check {
+    let Ok(service) = service else {
+        return Check::new("nested", Status::Warn, "unknown until the service runs");
+    };
+    if !service.nested {
+        return Check::new(
+            "nested",
+            Status::Warn,
+            format!("the service (fvm {}) predates --nested", service.version),
+        )
+        .fix("fvm service install");
+    }
+    match cpu_vendor().as_str() {
+        "GenuineIntel" => Check::new("nested", Status::Ok, "--nested gives VMs Intel VT-x"),
+        "AuthenticAMD" => Check::new("nested", Status::Ok, "--nested gives VMs AMD-V"),
+        other => Check::new(
+            "nested",
+            Status::Warn,
+            format!("--nested needs an Intel or AMD processor, not {other}"),
+        ),
+    }
+}
+
+#[cfg(windows)]
+fn cpu_vendor() -> String {
+    // SAFETY: CPUID leaf 0 exists on every x86_64 processor.
+    #[allow(unused_unsafe)]
+    let leaf = unsafe { std::arch::x86_64::__cpuid(0) };
+    [leaf.ebx, leaf.edx, leaf.ecx]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .map(char::from)
+        .collect()
+}
+
+/// `--nested` needs the host's KVM to allow it.
+#[cfg(target_os = "linux")]
+fn check_nested() -> Check {
+    match fvm_driver_chv::host_allows_nested() {
+        Ok(module) => Check::new(
+            "nested",
+            Status::Ok,
+            format!("--nested lets VMs run KVM ({module} nested=Y)"),
+        ),
+        Err(off) => Check::new(
+            "nested",
+            Status::Warn,
+            format!("--nested is unavailable: {}", off.reason),
+        )
+        .fix(off.fix),
     }
 }
 

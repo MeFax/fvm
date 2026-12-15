@@ -42,8 +42,19 @@ use crate::system::{self, System};
 
 /// Version of the broker API; clients refuse another one.
 pub const API_VERSION: u32 = 1;
+/// Features this broker has beyond API v1, as `Hello` lists them.
+pub const FEATURE_NESTED: &str = "nested";
 /// The broker's pipe.
 pub const PIPE: &str = r"\\.\pipe\fvm-broker";
+
+/// The pipe of a development broker, from `FVM_BROKER_PIPE`, so it can run
+/// beside the service without taking its clients. Daemons use it only with
+/// `FVM_DEV_BROKER=1`.
+pub fn dev_pipe() -> Option<String> {
+    std::env::var(brand::env_var("BROKER_PIPE"))
+        .ok()
+        .filter(|name| name.starts_with(r"\\.\pipe\") && name.len() > r"\\.\pipe\".len())
+}
 /// SYSTEM and administrators own the pipe; signed-in users may call it.
 const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
 /// How long the VM's console pipe may take to appear.
@@ -62,8 +73,9 @@ const MIN_MEMORY_MIB: u64 = 128;
 
 /// Serves the broker until `shutdown` resolves.
 pub async fn serve(shutdown: impl Future<Output = ()> + Send) -> io::Result<()> {
-    let incoming = fvm_windows::pipe::incoming(PIPE, PIPE_SDDL)?;
-    tracing::info!(pipe = PIPE, "broker listening");
+    let pipe = dev_pipe().unwrap_or_else(|| PIPE.to_owned());
+    let incoming = fvm_windows::pipe::incoming(&pipe, PIPE_SDDL)?;
+    tracing::info!(pipe, "broker listening");
     tonic::transport::Server::builder()
         .add_service(BrokerServer::new(BrokerService))
         .serve_with_incoming_shutdown(incoming, shutdown)
@@ -82,6 +94,7 @@ impl Broker for BrokerService {
         Ok(Response::new(HelloReply {
             api_version: API_VERSION,
             version: env!("CARGO_PKG_VERSION").to_owned(),
+            features: vec![FEATURE_NESTED.to_owned()],
         }))
     }
 
@@ -228,6 +241,7 @@ fn prepare(config: &ApiConfig, caller: Arc<Token>, sid: &str) -> Result<Prepared
             .collect(),
         console_pipe: console_pipe.clone(),
         hvsock_sddl: schema::hvsock_sddl(sid),
+        nested: config.nested,
     });
     let mut files = vec![kernel, initrd];
     files.extend(disks.into_iter().map(|(file, _)| file));
@@ -433,6 +447,7 @@ mod tests {
                 path: r"C:\d.vhd".into(),
                 read_only: true,
             }],
+            nested: false,
         }
     }
 

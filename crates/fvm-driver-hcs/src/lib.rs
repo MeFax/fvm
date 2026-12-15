@@ -22,4 +22,4 @@ mod driver;
 mod system;
 
 #[cfg(windows)]
-pub use driver::HcsDriver;
+pub use driver::{HcsDriver, ServiceInfo};

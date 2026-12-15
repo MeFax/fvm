@@ -296,6 +296,7 @@ async fn make_in(
         cmdline,
         disks,
         network: attachment,
+        nested: false,
         shares: Vec::new(),
         state_dir: run_dir.clone(),
         log_dir: work.to_path_buf(),

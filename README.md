@@ -12,6 +12,7 @@ fvm run -p 8080:80 --capture out.pcap ubuntu # publish a port, record traffic
 
 fvm run -d --name lab debian                 # a persistent VM, like a VDS
 fvm run -d --name vds ubuntu-server          # a real server: systemd, SSH, services
+fvm run -d --nested --mem 8G ubuntu-server   # VMs in the VM: /dev/kvm for emulators, QEMU
 fvm shell lab                                # log in
 fvm exec lab -- apt-get install -y nmap      # run one command
 fvm cp ./sample lab:/root                    # copy in (and `lab:/path .` out)

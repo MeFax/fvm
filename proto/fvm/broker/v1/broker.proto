@@ -23,6 +23,9 @@ message HelloReply {
   uint32 api_version = 1;
   // Version of the fvm build serving the broker.
   string version = 2;
+  // What this broker can do beyond API v1, e.g. `nested`. Older brokers
+  // send none.
+  repeated string features = 3;
 }
 
 message VmConfig {
@@ -37,6 +40,8 @@ message VmConfig {
   string cmdline = 6;
   // SCSI disks, in the order the guest sees them: sda, sdb, ...
   repeated Disk disks = 7;
+  // Expose the processor's virtualization extensions to the guest.
+  bool nested = 8;
 }
 
 message Disk {
