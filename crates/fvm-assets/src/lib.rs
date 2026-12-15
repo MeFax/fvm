@@ -32,6 +32,9 @@ pub struct Pinned {
     /// Replace a file with a different digest. Off for the kernel, which
     /// users may swap for their own build.
     pub replace: bool,
+    /// Digests of files fvm pinned here before: replaced even when
+    /// `replace` is off, since they are fvm's and not the user's own.
+    pub superseded: &'static [&'static str],
 }
 
 /// Cloud Hypervisor v55.0, static build.
@@ -41,26 +44,25 @@ pub const CLOUD_HYPERVISOR: Pinned = Pinned {
     sha256: "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59",
     executable: true,
     replace: true,
+    superseded: &[],
 };
 
-/// The Cloud Hypervisor project's guest kernel (Linux 7.2.8). fvm's own
-/// kernel (fvm-images) replaces it once its releases are public.
+/// fvm's own guest kernel (fvm-images), on both hypervisors: virtio and
+/// Hyper-V drivers, erofs, BTF, full netfilter, and KVM and binder for
+/// `--nested`.
 pub const KERNEL: Pinned = Pinned {
     file: "vmlinux",
-    url: "https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261125/vmlinux-x86_64",
-    sha256: "77690853bc1ebe56aa316e602c3b98f8cbb708c280980d90c4e4d00169ae15e4",
+    url: "https://github.com/MeFax/fvm-images/releases/download/kernel-6.18.68/vmlinux",
+    sha256: "5d2bb265fd03d8c581e2b448b37bcc385c907667621f579442b337c6670e1747",
     executable: false,
     replace: false,
-};
-
-/// fvm's own guest kernel (fvm-images): virtio and Hyper-V drivers, erofs,
-/// BTF and full netfilter.
-pub const FVM_KERNEL: Pinned = Pinned {
-    file: "vmlinux",
-    url: "https://github.com/MeFax/fvm-images/releases/download/kernel-6.18.66/vmlinux",
-    sha256: "c12fe801763fffed4a3ac33b4ac494175b1e0c509c7dbbec7fccbb727c8b2f60",
-    executable: false,
-    replace: false,
+    superseded: &[
+        // The Cloud Hypervisor project's kernel (Linux 7.2.8), which Linux
+        // hosts used before fvm's own.
+        "77690853bc1ebe56aa316e602c3b98f8cbb708c280980d90c4e4d00169ae15e4",
+        // fvm's 6.18.66, without KVM and binder.
+        "c12fe801763fffed4a3ac33b4ac494175b1e0c509c7dbbec7fccbb727c8b2f60",
+    ],
 };
 
 /// gvproxy v0.9.1, the user-mode network stack fvm gives Windows guests.
@@ -70,15 +72,23 @@ pub const GVPROXY: Pinned = Pinned {
     sha256: "67d39fd25bb883814c4d0e6d914d717e3795719a08818c516391f032a2d171dc",
     executable: true,
     replace: true,
+    superseded: &[],
 };
 
 /// Everything `fvm setup` downloads on this host.
 #[cfg(not(windows))]
 pub const PINNED: [Pinned; 2] = [CLOUD_HYPERVISOR, KERNEL];
-/// Everything `fvm setup` downloads on this host. Hyper-V guests need fvm's
-/// own kernel, which has the Hyper-V drivers.
+/// Everything `fvm setup` downloads on this host.
 #[cfg(windows)]
-pub const PINNED: [Pinned; 2] = [GVPROXY, FVM_KERNEL];
+pub const PINNED: [Pinned; 2] = [GVPROXY, KERNEL];
+
+impl Pinned {
+    /// Whether a file with digest `current`, not the pinned one, is to be
+    /// replaced: always when `replace`, otherwise only an earlier pin.
+    pub fn replaces(&self, current: &str) -> bool {
+        self.replace || self.superseded.contains(&current)
+    }
+}
 
 /// What fetching did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,10 +132,11 @@ pub enum AssetError {
 pub async fn fetch(pinned: &Pinned, dir: &Path) -> Result<Fetched, AssetError> {
     let dest = dir.join(pinned.file);
     if dest.is_file() {
-        if sha256_file(&dest)? == pinned.sha256 {
+        let current = sha256_file(&dest)?;
+        if current == pinned.sha256 {
             return Ok(Fetched::Present);
         }
-        if !pinned.replace {
+        if !pinned.replaces(&current) {
             return Ok(Fetched::KeptCustom);
         }
     }
@@ -281,6 +292,17 @@ mod tests {
         assert!(install_initramfs(&dir, b"agent v2").expect("changed"));
         assert_eq!(fs::read(dir.join(INITRAMFS)).expect("read"), b"agent v2");
         fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn only_earlier_pins_of_the_kernel_are_replaced() {
+        let ch_kernel = KERNEL.superseded[0];
+        assert!(KERNEL.replaces(ch_kernel));
+        assert!(
+            !KERNEL.replaces(&"0".repeat(64)),
+            "a kernel of the user's own stays"
+        );
+        assert!(CLOUD_HYPERVISOR.replaces(&"0".repeat(64)));
     }
 
     #[test]
